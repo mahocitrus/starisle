@@ -1,0 +1,53 @@
+id = "io.github.mahocitrus.xianting"
+name = "弦庭"
+version = "0.1.0"
+kind = "app"
+category = "game"
+platform = "native"
+subcategories = ["strategy"]
+description = "操控一名弦庭英雄，与机器人队友在双线与中央野区之间作战，十五分钟内摧毁敌方核心的原创 3v3 MOBA 原型。"
+color = "#1B3A46"
+license = "MIT"
+runtime = 1
+
+[names]
+en = "Xianting"
+
+[descriptions]
+en = "A compact 3v3 bot-match MOBA on two lanes around a resonant central jungle. Pick and ban ten original heroes, grow three skills, contest two bosses, and break the enemy core within fifteen minutes."
+
+[about]
+en = "store/about.en.md"
+zh-CN = "store/about.zh-CN.md"
+
+[[controls]]
+button = "dpad"
+action = "Move / menu selection"
+actions = { zh-CN = "移动／菜单选择" }
+
+[[controls]]
+button = "a"
+action = "Confirm / basic attack"
+actions = { zh-CN = "确认／普攻" }
+
+[[controls]]
+button = "b"
+action = "Back / skill 1"
+actions = { zh-CN = "返回／技能一" }
+
+[[controls]]
+button = "x"
+action = "Skill 2"
+actions = { zh-CN = "技能二" }
+
+[[controls]]
+button = "y"
+action = "Skill 3"
+actions = { zh-CN = "技能三" }
+
+[[packages]]
+target = "aarch64-unknown-linux-gnu"
+tier = "lite"
+runner = "github.com/gizlet/runtime-python"
+entry = "main.py"
+
