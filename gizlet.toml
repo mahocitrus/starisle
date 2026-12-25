@@ -1,69 +1,14 @@
-id = "io.github.mahocitrus.xianting"
-name = "Xianting"
-version = "0.19.0"
-kind = "app"
-category = "game"
-platform = "native"
-subcategories = ["strategy"]
-description = "A compact 3v3 bot-match MOBA on two lanes around a resonant central jungle. Play ten original heroes in your browser or on Gizlet OS, grow three skills, contest two bosses, and break the enemy core within fifteen minutes."
-color = "#1B3A46"
+name = "xianting"
+title = "弦庭"
+version = "0.1.0"
+description = "Native 3v3 handheld MOBA built in Rust + raylib for Gizlet OS."
 license = "MIT"
-runtime = 1
-icon = "store/icon.png"
-cover = "store/cover.png"
-screenshots = [
-    "store/screenshot-game.png",
-    "store/screenshot-upgrade.png",
-    "store/screenshot-draft.png",
-    "store/screenshot-choose.png",
-    "store/screenshot-result.png",
-]
-
-[names]
-zh-CN = "弦庭"
-
-[descriptions]
-zh-CN = "操控一名弦庭英雄，与两名机器人队友并肩，在双线兵线与中央野区之间作战；禁用和选择十名原创英雄，升级三个技能并争夺两轮 Boss，在十五分钟内摧毁敌方核心。现在可以直接在浏览器试玩，也支持 Gizlet OS。"
-
-[about]
-en = "store/about.en.md"
-zh-CN = "store/about.zh-CN.md"
-
-[[controls]]
-button = "dpad"
-action = "Move with D-pad or left stick / menu selection"
-actions = { zh-CN = "十字键或左摇杆移动／菜单选择" }
-
-[[controls]]
-button = "a"
-action = "Confirm / basic attack"
-actions = { zh-CN = "确认／普攻" }
-
-[[controls]]
-button = "b"
-action = "Back / skill 1"
-actions = { zh-CN = "返回／技能一" }
-
-[[controls]]
-button = "x"
-action = "Skill 2"
-actions = { zh-CN = "技能二" }
-
-[[controls]]
-button = "y"
-action = "Skill 3"
-actions = { zh-CN = "技能三" }
-
-[[controls]]
-button = "start"
-action = "Pause / resume"
-actions = { zh-CN = "暂停／继续" }
+kind = "game"
 
 [[packages]]
 target = "aarch64-unknown-linux-gnu"
 tier = "lite"
-runner = "github.com/gizlet/runtime-python"
-entry = "main.py"
+entry = "xianting-client"
 
 [[packages]]
 target = "wasm32-unknown-emscripten"

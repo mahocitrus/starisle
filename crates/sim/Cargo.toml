@@ -1,0 +1,8 @@
+[package]
+name = "xianting-sim"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Deterministic 60Hz core simulation for Xianting (Gizlet OS native 3v3 MOBA)"
+
+[dependencies]
