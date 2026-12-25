@@ -430,6 +430,22 @@ HEROES: dict[str, dict] = {
 
 HERO_ORDER = list(HEROES)
 
+# Each hero has one small always-on identity rule.  They are intentionally
+# compact so the three active skills and the item shop stay the main build
+# choices; their numbers are also shown on the hero-choice screen.
+PASSIVES = {
+    "pan": {"name": "余震", "desc": "每 8 秒，下一次普攻额外造成目标最大生命 6% 的伤害，并减速 25% 1 秒。"},
+    "heng": {"name": "回摆", "desc": "受到英雄伤害后，获得 15% 移速，持续 1.5 秒（4 秒冷却）。"},
+    "zheng": {"name": "疾弦", "desc": "普攻命中时，使所有技能的剩余冷却缩短 0.35 秒。"},
+    "jing": {"name": "镜护", "desc": "施放或返回镜界时，获得 50 点护盾，持续 2 秒。"},
+    "ya": {"name": "猎羽", "desc": "普攻对生命低于 40% 的敌方英雄额外造成 20% 伤害。"},
+    "lan": {"name": "风息", "desc": "每次成功施放技能后，获得 12% 移速，持续 1 秒。"},
+    "zhuo": {"name": "焰心", "desc": "造成的所有伤害提高 8%。"},
+    "cen": {"name": "远弦", "desc": "普攻目标距离超过 140 时，额外造成 15% 伤害。"},
+    "luo": {"name": "合鸣", "desc": "你的治疗与护盾效果提高 20%。"},
+    "che": {"name": "清音", "desc": "施放治疗或护盾时，同时解除范围内队友的减速。"},
+}
+
 DEFAULT_SKILL_KEYS = tuple(_DAMAGE_FIELDS) + tuple(_HEAL_FIELDS) + tuple(_RANGE_FIELDS) + tuple(_DURATION_FIELDS)
 
 

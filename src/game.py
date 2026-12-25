@@ -236,6 +236,7 @@ class Hero(Unit):
         self.gear_hp = 0.0
         self.gear_cdr = 0.0
         self.gear_vamp = 0.0
+        self.passive_ready_at = 0.0
         self.mirror_pos: tuple[float, float] | None = None
         self.mirror_until = 0.0
         self.auto_counter = 0
@@ -655,6 +656,8 @@ class Game:
             return 0.0
         if target.kind == "core" and not self.core_open(target.team):
             return 0.0
+        if isinstance(source, Hero) and source.key == "zhuo":
+            amount *= 1.08
         applied = amount
         active_shield = target.alive_shield(self.time)
         if active_shield > 0:
@@ -678,6 +681,15 @@ class Game:
                     source.hp += heal
         if isinstance(target, Hero):
             self._mark_combat(target)
+            if (
+                target.key == "heng"
+                and isinstance(source, Hero)
+                and applied > 0
+                and target.hp > 0
+                and self.time >= target.passive_ready_at
+            ):
+                target.passive_ready_at = self.time + 4.0
+                self._apply_speed_buff(target, 0.15, 1.5)
         if isinstance(source, Hero) and isinstance(target, Hero) and source.team != target.team:
             for tower in self.towers.get(target.team, {}).values():
                 if tower.alive and dist(tower.x, tower.y, source.x, source.y) <= tower.attack_range + source.radius + 8.0:
@@ -1006,12 +1018,19 @@ class Game:
         for h in targets:
             if data.get("heal", 0) > 0:
                 heal = data["heal"] * (0.5 if h is not hero else 1.0)
+                if hero.key == "luo":
+                    heal *= 1.20
                 h.hp = min(h.max_hp, h.hp + heal)
             if data.get("shield", 0) > 0:
                 amount = data["shield"] * (0.65 if h is not hero else 1.0)
+                if hero.key == "luo":
+                    amount *= 1.20
                 self._apply_shield(h, amount, data.get("shield_duration", 2.0))
             if data.get("speed_buff_pct", 0) > 0 and (h is hero or data.get("team_share")):
                 self._apply_speed_buff(h, data["speed_buff_pct"] * (0.8 if h is not hero else 1.0), data.get("speed_buff_duration", 1.5))
+            if hero.key == "che":
+                h.slow_until = -1.0
+                h.slow_pct = 0.0
         self.add_fx(hero.x, hero.y, radius, (140, 235, 220), 0.45, "护盾" if data.get("shield", 0) > 0 else "回复")
         self.add_particles(hero.x, hero.y, (150, 240, 222), 9, speed=95.0, ttl=0.5, size=2.2, gravity=-16.0)
         self.cue("heal" if data.get("heal", 0) > 0 else "shield")
@@ -1059,6 +1078,7 @@ class Game:
             self.add_fx(hero.x, hero.y, 30, (190, 225, 255), 0.35)
             self.add_particles(hero.x, hero.y, (190, 225, 255), 8, speed=120.0, ttl=0.35, size=2.3)
             self.cue("cast_mirror_dash")
+            self._apply_shield(hero, 50.0, 2.0)
             return True
         if hero.skill_cd[idx] > 0:
             return False
@@ -1084,6 +1104,8 @@ class Game:
         # Set cooldown before scheduling delayed effects.
         hero.skill_cd[idx] = float(skill.get("cooldown", 5.0)) * (1.0 - hero.gear_cdr)
         self.cue("cast_" + shape)
+        if hero.key == "lan":
+            self._apply_speed_buff(hero, 0.12, 1.0)
 
         if shape == "cone":
             dx, dy = self._aim_direction(hero, target)
@@ -1158,6 +1180,7 @@ class Game:
             hero.mirror_pos = (oldx, oldy)
             hero.mirror_until = self.time + float(skill.get("recast_window", 3.0))
             self.add_fx(oldx, oldy, 16, (200, 220, 255), 0.3)
+            self._apply_shield(hero, 50.0, 2.0)
             return True
 
         if shape == "self_aoe":
@@ -1236,7 +1259,20 @@ class Game:
         self.cue("basic")
         color = (220, 240, 255) if hero.team == 0 else (255, 205, 195)
         self.add_beam(hero.x, hero.y, target.x, target.y, color, 0.12)
-        self.deal_damage(target, hero.attack_damage, hero.team, hero)
+        damage = hero.attack_damage
+        if hero.key == "cen" and dist(hero.x, hero.y, target.x, target.y) > 140.0:
+            damage *= 1.15
+        if hero.key == "ya" and target.kind == "hero" and target.hp_ratio() < 0.4:
+            damage *= 1.20
+        self.deal_damage(target, damage, hero.team, hero)
+        if hero.key == "pan" and self.time >= hero.passive_ready_at and target.alive:
+            hero.passive_ready_at = self.time + 8.0
+            self.add_fx(target.x, target.y, 26, (255, 210, 130), 0.35, "余震")
+            self.deal_damage(target, target.max_hp * 0.06, hero.team, hero)
+            self._apply_slow(target, 0.25, 1.0)
+        if hero.key == "zheng":
+            for i in range(3):
+                hero.skill_cd[i] = max(0.0, hero.skill_cd[i] - 0.35)
         return True
 
     def update_towers(self) -> None:

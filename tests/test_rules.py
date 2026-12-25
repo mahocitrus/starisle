@@ -30,7 +30,7 @@ from src.geometry import (
     quantize8,
     is_walkable,
 )
-from src.heroes import HERO_ORDER, HEROES, UPGRADE_TIERS, effective_skill
+from src.heroes import HERO_ORDER, HEROES, PASSIVES, UPGRADE_TIERS, effective_skill
 
 
 def new_game(blue=("pan", "zheng", "che"), red=("heng", "ya", "cen"), human_slot=0, seed=1, time=1.0):
@@ -524,6 +524,111 @@ class EconomyAndFeedbackTests(unittest.TestCase):
         goal, mode = _goal_for_bot(g, hero)
         self.assertEqual(mode, "defend")
         self.assertEqual(goal, (invader.x, invader.y))
+class PassiveTests(unittest.TestCase):
+    def _game(self, key: str):
+        others = [k for k in HERO_ORDER if k != key]
+        return new_game(blue=(key,) + tuple(others[:2]), red=tuple(others[2:5]), human_slot=0)
+
+    def _near_target(self, g, hero, distance: float = 25.0):
+        target = g.red_heroes[0]
+        hero.x, hero.y = CENTER
+        target.x, target.y = CENTER[0] + distance, CENTER[1]
+        target.max_hp = target.hp = 5000.0
+        for other in g.red_heroes[1:]:
+            other.x, other.y = 10.0, 10.0
+        return target
+
+    def test_every_hero_has_passive_text(self):
+        self.assertEqual(set(PASSIVES), set(HEROES))
+        for key in HERO_ORDER:
+            self.assertTrue(PASSIVES[key]["name"], key)
+            self.assertTrue(PASSIVES[key]["desc"], key)
+
+    def test_pan_basic_attack_has_extra_burst_and_slow(self):
+        g = self._game("pan")
+        hero = g.human
+        target = self._near_target(g, hero)
+        hero.attack_cd = 0.0
+        self.assertTrue(g.hero_basic_attack(hero))
+        self.assertLess(target.hp, 5000.0 - hero.attack_damage)
+        self.assertGreater(target.slow_until, g.time)
+        self.assertGreater(hero.passive_ready_at, g.time)
+
+    def test_heng_gets_speed_after_hero_damage(self):
+        g = self._game("heng")
+        hero = g.human
+        attacker = g.red_heroes[0]
+        g.deal_damage(hero, 20.0, 1, attacker)
+        self.assertAlmostEqual(hero.speed_buff_pct, 0.15)
+        self.assertGreater(hero.speed_buff_until, g.time)
+        self.assertGreater(hero.passive_ready_at, g.time)
+
+    def test_zheng_basic_attack_reduces_skill_cooldowns(self):
+        g = self._game("zheng")
+        hero = g.human
+        self._near_target(g, hero, 20.0)
+        hero.attack_cd = 0.0
+        hero.skill_cd = [5.0, 5.0, 5.0]
+        self.assertTrue(g.hero_basic_attack(hero))
+        self.assertEqual(hero.skill_cd, [4.65, 4.65, 4.65])
+
+    def test_jing_mirror_cast_grants_shield(self):
+        g = self._game("jing")
+        hero = g.human
+        self.assertTrue(g.cast_skill(hero, 1))
+        self.assertAlmostEqual(hero.alive_shield(g.time), 50.0)
+        self.assertTrue(g.cast_skill(hero, 1))
+        self.assertAlmostEqual(hero.alive_shield(g.time), 50.0)
+
+    def test_ya_executes_low_health_heroes_with_basic_attack(self):
+        g = self._game("ya")
+        hero = g.human
+        target = self._near_target(g, hero)
+        target.max_hp = 1000.0
+        target.hp = 300.0
+        hero.attack_cd = 0.0
+        self.assertTrue(g.hero_basic_attack(hero))
+        self.assertAlmostEqual(300.0 - target.hp, hero.attack_damage * 1.20)
+
+    def test_lan_gets_speed_after_casting(self):
+        g = self._game("lan")
+        hero = g.human
+        self.assertTrue(g.cast_skill(hero, 0))
+        self.assertAlmostEqual(hero.speed_buff_pct, 0.12)
+        self.assertGreater(hero.speed_buff_until, g.time)
+
+    def test_zhuo_deals_bonus_damage(self):
+        g = self._game("zhuo")
+        hero = g.human
+        target = self._near_target(g, hero)
+        g.deal_damage(target, 100.0, 0, hero)
+        self.assertAlmostEqual(5000.0 - target.hp, 108.0)
+
+    def test_cen_long_range_basic_attack_is_stronger(self):
+        g = self._game("cen")
+        hero = g.human
+        target = self._near_target(g, hero, 160.0)
+        hero.attack_cd = 0.0
+        self.assertTrue(g.hero_basic_attack(hero))
+        self.assertAlmostEqual(5000.0 - target.hp, hero.attack_damage * 1.15)
+
+    def test_luo_aura_heals_and_shields_twenty_percent_more(self):
+        g = self._game("luo")
+        hero = g.human
+        self.assertTrue(g.cast_skill(hero, 2))
+        self.assertAlmostEqual(hero.alive_shield(g.time), 80.0 * 1.20)
+
+    def test_che_aura_cleanses_slow_from_allies(self):
+        g = self._game("che")
+        hero = g.human
+        mate = g.blue_heroes[1]
+        mate.x, mate.y = hero.x + 20.0, hero.y
+        mate.slow_until = g.time + 4.0
+        mate.slow_pct = 0.3
+        self.assertTrue(g.cast_skill(hero, 1))
+        self.assertEqual(mate.slow_until, -1.0)
+        self.assertEqual(mate.slow_pct, 0.0)
+        self.assertGreater(mate.alive_shield(g.time), 0.0)
 
 
 if __name__ == "__main__":

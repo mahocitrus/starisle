@@ -49,7 +49,7 @@ from .geometry import (
     path_length,
     quantize8,
 )
-from .heroes import HEROES, HERO_ORDER, ROLE_LABEL
+from .heroes import HEROES, HERO_ORDER, PASSIVES, ROLE_LABEL
 
 CANVAS_W, CANVAS_H = 960, 720
 WORLD_SCALE = 1.0
@@ -883,7 +883,7 @@ class App:
         for line in controls:
             self._draw_text(s, line, 18, MUTED, (CANVAS_W // 2, y), False, "center")
             y += 25
-        self._draw_text(s, "v0.6 · 音频、装备、野区与结构攻防 · 队友与对手由 bot 控制", 16, "#7896A8", (CANVAS_W // 2, 700), False, "center")
+        self._draw_text(s, "v0.7 · 英雄被动、装备商店、野区与结构攻防 · 队友与对手由 bot 控制", 16, "#7896A8", (CANVAS_W // 2, 700), False, "center")
 
     def _hero_emblem(self, surf: pygame.Surface, cx: int, cy: int, r: int, key: str, ring=None, dim: bool = False) -> None:
         data = HEROES[key]
@@ -999,7 +999,11 @@ class App:
         self._panel(s, pygame.Rect(200, 574, 560, 58), fill="#163242", outline=GOLD, radius=16)
         choose_hint = "方向键切换 · A 确认出战" if self.web else "方向键切换 · A 确认出战 · 点击卡片直接选择"
         self._draw_text(s, choose_hint, 19, GOLD_LIGHT, (CANVAS_W // 2, 603), True, "center")
-        self._draw_text(s, "选中一名你愿意操作的英雄，开始对局。", 16, MUTED, (CANVAS_W // 2, 676), False, "center")
+        self._draw_text(s, "选中一名你愿意操作的英雄，开始对局。", 14, MUTED, (CANVAS_W // 2, 650), False, "center")
+        if self.draft.blue_picks:
+            selected_key = self.draft.blue_picks[self.choose_selected % len(self.draft.blue_picks)]
+            passive = PASSIVES.get(selected_key, {"name": "", "desc": ""})
+            self._draw_text(s, f"被动 · {passive['name']}：{passive['desc']}", 14, GOLD_LIGHT, (CANVAS_W // 2, 675), True, "center")
 
     # ----------------------------------------------------------- game drawing
     def _draw_game(self) -> None:
