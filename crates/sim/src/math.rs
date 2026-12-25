@@ -87,6 +87,27 @@ impl Vec2 {
     pub fn is_finite(self) -> bool {
         self.x.is_finite() && self.y.is_finite()
     }
+
+    /// Snaps any non-zero direction vector to the nearest of the 8 cardinal/diagonal unit vectors.
+    #[inline]
+    pub fn quantize_8_dir(self) -> Self {
+        if self.len_sq() <= 1e-6 {
+            return Self::ZERO;
+        }
+        let sector = (self.y.atan2(self.x) / core::f32::consts::FRAC_PI_4).round() as i32;
+        let idx = sector.rem_euclid(8);
+        let d = core::f32::consts::FRAC_1_SQRT_2;
+        match idx {
+            0 => Self::new(1.0, 0.0),
+            1 => Self::new(d, d),
+            2 => Self::new(0.0, 1.0),
+            3 => Self::new(-d, d),
+            4 => Self::new(-1.0, 0.0),
+            5 => Self::new(-d, -d),
+            6 => Self::new(0.0, -1.0),
+            _ => Self::new(d, -d),
+        }
+    }
 }
 
 /// Deterministic XorShift64* RNG so simulation replays and future multiplayer stay lockstep-safe.

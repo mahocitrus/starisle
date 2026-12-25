@@ -1454,7 +1454,7 @@ impl SimWorld {
         let immobilized = (self.heroes[i].root_ticks > 0 || self.heroes[i].knockup_ticks > 0)
             && !self.heroes[i].is_cc_immune();
         if !immobilized && cmd.move_dir.len_sq() > 1e-4 {
-            let dir = cmd.move_dir.normalize_or(self.heroes[i].facing);
+            let dir = cmd.move_dir.quantize_8_dir();
             let spd = self.heroes[i].effective_move_speed();
             let next_pos = self.heroes[i].pos.add(dir.scale(spd * DT));
             let (resolved, _) = self.resolve_entity_pos(next_pos, self.heroes[i].radius, team);

@@ -473,4 +473,58 @@ mod tests {
             avg_lvl
         );
     }
+
+    #[test]
+    fn bot_and_analog_stick_movement_strictly_quantized_to_8_directions() {
+        let is_8_dir_or_zero = |v: Vec2| -> bool {
+            if v.len_sq() < 1e-6 {
+                return true;
+            }
+            let d = core::f32::consts::FRAC_1_SQRT_2;
+            let dirs = [
+                Vec2::new(1.0, 0.0),
+                Vec2::new(d, d),
+                Vec2::new(0.0, 1.0),
+                Vec2::new(-d, d),
+                Vec2::new(-1.0, 0.0),
+                Vec2::new(-d, -d),
+                Vec2::new(0.0, -1.0),
+                Vec2::new(d, -d),
+            ];
+            dirs.iter().any(|u| u.dist(v) < 1e-4)
+        };
+
+        // 1. Analog stick inputs via InputStateMachine are snapped to exact 8 directions
+        let mut sm = PadInputProcessor::default();
+        for &(mx, my) in &[(0.85, 0.20), (0.60, 0.70), (-0.30, 0.90), (-0.75, -0.55), (0.15, -0.95)] {
+            let raw = RawPadInput { move_x: mx, move_y: my, ..Default::default() };
+            let cmd = sm.update(raw, 0, [1, 1, 1]);
+            assert!(is_8_dir_or_zero(cmd.move_dir), "Analog stick ({}, {}) not 8-dir: {:?}", mx, my, cmd.move_dir);
+        }
+
+        // 2. Direct arbitrary move_dir passed into SimWorld::step still moves hero strictly in 8 directions
+        let mut w = SimWorld::new(
+            [HeroId::Pan, HeroId::Jing, HeroId::Cen],
+            [HeroId::Jin, HeroId::Lan, HeroId::Mo],
+            555,
+        );
+        w.tick = 200; // past muster gate
+        let start = Vec2::new(w.map.width * 0.5, w.map.height * 0.5);
+        w.heroes[0].pos = start;
+        let mut cmds = [HeroCommand::default(); 6];
+        cmds[0].move_dir = Vec2::new(0.92, 0.38); // arbitrary ~22.5 deg angle
+        w.step(&cmds);
+        let delta = w.heroes[0].pos.sub(start).normalize_or(Vec2::ZERO);
+        assert!(is_8_dir_or_zero(delta), "World hero movement must be 8-dir, got {:?}", delta);
+
+        // 3. All bots output strictly 8-dir (or zero) movement across active ticks
+        for _ in 0..300 {
+            let mut bcmds = [HeroCommand::default(); 6];
+            for i in 0..6 {
+                bcmds[i] = decide_bot_command(&w, i);
+                assert!(is_8_dir_or_zero(bcmds[i].move_dir), "Bot {} emitted non-8-dir {:?}", i, bcmds[i].move_dir);
+            }
+            w.step(&bcmds);
+        }
+    }
 }

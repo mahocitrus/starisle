@@ -136,7 +136,7 @@ pub fn decide_bot_command(world: &SimWorld, hero_index: usize) -> HeroCommand {
         desired_move
     };
 
-    cmd.move_dir = avoid_wall_ahead(world, h.pos, raw_dir, h.radius, h.team);
+    cmd.move_dir = avoid_wall_ahead(world, h.pos, raw_dir, h.radius, h.team).quantize_8_dir();
     cmd
 }
 

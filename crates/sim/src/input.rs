@@ -124,7 +124,7 @@ impl PadInputProcessor {
             // Keep hero stationary while flicking D-pad to pick upgrade branch.
             cmd.move_dir = Vec2::ZERO;
         } else {
-            cmd.move_dir = raw.move_vec();
+            cmd.move_dir = raw.move_vec().quantize_8_dir();
         }
 
         cmd
