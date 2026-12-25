@@ -311,7 +311,7 @@ pub struct Projectile {
     pub hit_targets: Vec<TargetId>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ZoneKind {
     EnemySlow,
     AllyShieldAura,

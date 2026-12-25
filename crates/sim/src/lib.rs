@@ -193,8 +193,9 @@ mod tests {
         cmds[0].cast_skill = Some(2); // Pan 破阵 dash
         w.step(&cmds);
         assert!(w.heroes[0].dash.is_some());
-        let after_1_tick = w.heroes[0].pos.dist(start);
-        assert!(after_1_tick > 0.0 && after_1_tick < 40.0, "Dash must move continuously, not teleport");
+        w.step(&[HeroCommand::default(); 6]);
+        let after_1_move_tick = w.heroes[0].pos.dist(start);
+        assert!(after_1_move_tick > 0.0 && after_1_move_tick < 40.0, "Dash must move continuously, not teleport");
 
         // Boss kill grants +1 skill point to every Blue hero.
         w.tick = BOSS_SPAWN_TICKS[0] - 1;
