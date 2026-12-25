@@ -7,10 +7,25 @@ subcategories = ["action", "strategy"]
 color = "#2d7ff9"
 license = "MIT"
 runtime = 1
+icon = "assets/store/icon.png"
+cover = "assets/store/cover.png"
+screenshots = [
+  "assets/store/shot-1-title.png",
+  "assets/store/shot-2-select.png",
+  "assets/store/shot-3-battle.png",
+]
 
 [names]
 en = "Starisle"
 zh-CN = "星屿战纪"
+
+[descriptions]
+en = "16-bit pixel-art 3v3 sky-isle MOBA for handhelds: pure D-Pad + ABXY zero-aim combat, Max-HP taunt targeting, and 2x2x2 live skill evolutions."
+zh-CN = "面向低性能掌机的 16-bit 像素风 3v3 浮空岛 MOBA：纯十字键+ABXY零瞄准走位博弈、最大生命值仇恨与 2×2×2 技能质变。"
+
+[about]
+en = "docs/about-en.md"
+zh-CN = "docs/about-zh-CN.md"
 
 [[controls]]
 button = "dpad"
@@ -18,7 +33,7 @@ action = "移动 / 升级选分支"
 
 [[controls]]
 button = "a"
-action = "短按普攻 / 长按4色全范围"
+action = "短按普攻 / 长按全屏与小地图范围"
 
 [[controls]]
 button = "x"

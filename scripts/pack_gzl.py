@@ -43,7 +43,7 @@ def main() -> None:
         "name": args.name,
         "version": version,
         "category": "game",
-        "description": "面向低性能掌机的原生 3v3 MOBA：纯十字键+ABXY零瞄准走位博弈、最大生命值仇恨与2×2×2技能质变。",
+        "description": "面向低性能掌机的 16-bit 像素风 3v3 浮空岛 MOBA：纯十字键+ABXY零瞄准走位博弈、最大生命值仇恨与 2×2×2 技能质变。",
         "color": "#2d7ff9",
         "runtime": 1,
         "target": args.target,
