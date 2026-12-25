@@ -276,4 +276,103 @@ mod tests {
         let to_blue_core = w.map.core_pos(Team::Blue).sub(w.heroes[1].pos).normalize_or(Vec2::new(-1.0, 0.0));
         assert!(dash.dir.dot(to_blue_core) > 0.99, "Retreat dash fallback must aim at allied core, got {:?}", dash.dir);
     }
+
+    #[test]
+    fn structures_immune_to_skill_targeting_damage_and_pierced_by_projectiles() {
+        let mut w = SimWorld::new(
+            [HeroId::Cen, HeroId::Jin, HeroId::Pan],
+            [HeroId::Lan, HeroId::Mo, HeroId::Xiao],
+            404,
+        );
+        // Unlock Cen S1 (projectile) and Jin S3 (telegraph AoE)
+        w.heroes[0].add_xp(500.0);
+        assert!(w.heroes[0].apply_upgrade(0, UpgradeChoice::Left));
+        w.heroes[1].add_xp(500.0);
+        assert!(w.heroes[1].apply_upgrade(2, UpgradeChoice::Left));
+
+        // Pick a live Red tower
+        let tower_idx = w
+            .towers
+            .iter()
+            .position(|t| t.team == Team::Red && t.alive)
+            .expect("live red tower");
+        let tower_pos = w.towers[tower_idx].pos;
+        let tower_hp_before = w.towers[tower_idx].hp;
+
+        // Move all Red heroes far away and clear jungle camps so only the tower is nearby
+        for hi in 3..6 {
+            w.heroes[hi].pos = Vec2::new(3950.0, 1260.0);
+        }
+        for c in &mut w.camps {
+            c.alive = false;
+        }
+
+        // 1. Skill targeting ignores the tower even when standing right next to it (off-axis from enemy core):
+        // Place Cen directly below the tower so tower is straight UP (0, -1), while enemy core is to the right.
+        w.heroes[0].pos = Vec2::new(tower_pos.x, tower_pos.y + 180.0);
+        w.heroes[0].facing = Vec2::new(0.0, -1.0);
+        crate::skills::cast_hero_skill(&mut w, 0, 0);
+        let arrow = &w.projectiles[1]; // center arrow of Cen S1 3-arrow fan
+        let to_red_core = w.map.core_pos(Team::Red).sub(w.heroes[0].pos).normalize_or(Vec2::new(1.0, 0.0));
+        assert!(
+            arrow.dir.dot(to_red_core) > 0.99,
+            "Skill must ignore nearby tower and fall back to enemy core, got {:?}",
+            arrow.dir
+        );
+
+        // 2. Skill projectile passes straight through the tower without damaging it and hits an enemy hero behind it:
+        w.projectiles.clear();
+        w.heroes[0].skill_charges[0] = 1;
+        w.heroes[0].pos = Vec2::new(tower_pos.x - 180.0, tower_pos.y);
+        w.heroes[3].pos = Vec2::new(tower_pos.x + 180.0, tower_pos.y);
+        let enemy_hp_before = w.heroes[3].hp;
+        crate::skills::cast_hero_skill(&mut w, 0, 0);
+        // Step enough ticks for arrow to traverse 360px through the tower into hero 3
+        w.tick = 200; // past opening 2s muster gate
+        for _ in 0..45 {
+            w.step(&[HeroCommand::default(); 6]);
+        }
+        assert!(
+            (w.towers[tower_idx].hp - tower_hp_before).abs() < 1e-3,
+            "Tower must take 0 damage from skill projectile (before={}, after={})",
+            tower_hp_before,
+            w.towers[tower_idx].hp
+        );
+        assert!(
+            w.heroes[3].hp < enemy_hp_before,
+            "Skill projectile must pass through tower and damage enemy hero behind it"
+        );
+
+        // 3. Skill AoE telegraph placed directly on the tower deals 0 damage to it:
+        let tower_hp_before_aoe = w.towers[tower_idx].hp;
+        w.heroes[1].pos = Vec2::new(tower_pos.x - 120.0, tower_pos.y);
+        // Place enemy hero next to tower so Jin S3 lands right on the tower
+        w.heroes[3].pos = Vec2::new(tower_pos.x + 10.0, tower_pos.y);
+        let enemy_hp_before_aoe = w.heroes[3].hp;
+        crate::skills::cast_hero_skill(&mut w, 1, 2);
+        for _ in 0..40 {
+            w.step(&[HeroCommand::default(); 6]);
+        }
+        assert!(
+            (w.towers[tower_idx].hp - tower_hp_before_aoe).abs() < 1e-3,
+            "Tower must take 0 damage from skill AoE telegraph"
+        );
+        assert!(
+            w.heroes[3].hp < enemy_hp_before_aoe,
+            "Skill AoE telegraph must still damage enemy hero next to tower"
+        );
+
+        // 4. Basic attacks still target and damage the tower:
+        w.heroes[3].pos = Vec2::new(3950.0, 1260.0);
+        w.heroes[0].pos = Vec2::new(tower_pos.x - 160.0, tower_pos.y);
+        w.heroes[0].attack_cd_ticks = 0;
+        let tower_hp_before_aa = w.towers[tower_idx].hp;
+        let mut cmds = [HeroCommand::default(); 6];
+        cmds[0].basic_attack = true;
+        w.step(&cmds);
+        assert!(
+            w.towers[tower_idx].hp < tower_hp_before_aa,
+            "Hero basic attack must still damage the tower"
+        );
+    }
 }

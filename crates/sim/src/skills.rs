@@ -46,7 +46,7 @@ fn dir_to_allied_core(w: &SimWorld, i: usize) -> Vec2 {
 /// 2. If no target is in range, aims toward the enemy core (never falls back to facing).
 fn aim_dir(w: &SimWorld, i: usize, range: f32) -> Vec2 {
     let h = &w.heroes[i];
-    let cands = w.enemy_candidates(h.team);
+    let cands = w.enemy_non_structure_candidates(h.team);
     if let Some(t) = select_best_target(h.pos, range, &cands) {
         return t.pos.sub(h.pos).normalize_or(dir_to_enemy_core(w, i));
     }
@@ -58,7 +58,7 @@ fn aim_dir(w: &SimWorld, i: usize, range: f32) -> Vec2 {
 fn aim_hero_dir(w: &SimWorld, i: usize, range: f32) -> Vec2 {
     let h = &w.heroes[i];
     let cands: Vec<_> = w
-        .enemy_candidates(h.team)
+        .enemy_non_structure_candidates(h.team)
         .into_iter()
         .filter(|c| c.is_hero)
         .collect();
@@ -73,7 +73,7 @@ fn aim_hero_dir(w: &SimWorld, i: usize, range: f32) -> Vec2 {
 /// 2. If no target is in range, dashes toward the allied core (never falls back to facing).
 fn aim_retreat_dir(w: &SimWorld, i: usize, range: f32) -> Vec2 {
     let h = &w.heroes[i];
-    let cands = w.enemy_candidates(h.team);
+    let cands = w.enemy_non_structure_candidates(h.team);
     if let Some(t) = select_best_target(h.pos, range, &cands) {
         return h.pos.sub(t.pos).normalize_or(dir_to_allied_core(w, i));
     }
@@ -82,7 +82,7 @@ fn aim_retreat_dir(w: &SimWorld, i: usize, range: f32) -> Vec2 {
 
 fn aim_point(w: &SimWorld, i: usize, range: f32) -> Vec2 {
     let h = &w.heroes[i];
-    let cands = w.enemy_candidates(h.team);
+    let cands = w.enemy_non_structure_candidates(h.team);
     if let Some(t) = select_best_target(h.pos, range, &cands) {
         return t.pos;
     }
@@ -310,7 +310,7 @@ fn cast_jing_s1(w: &mut SimWorld, i: usize, up: SkillUpgradeState) {
     let mirror_echo = w.heroes[i].mirror.filter(|m| m.echo_s1).map(|m| m.pos);
 
     let mut do_slash = |origin: Vec2, scale: f32| {
-        let cands = w.enemy_candidates(team);
+        let cands = w.enemy_non_structure_candidates(team);
         let mut hero_hits = 0usize;
         for c in cands {
             let d = c.pos.sub(origin);
@@ -351,7 +351,7 @@ fn cast_jing_s2(w: &mut SimWorld, i: usize, up: SkillUpgradeState) {
             w.heroes[i].grant_shield(170.0, 180);
         }
         if m.detonate_on_swap {
-            let cands = w.enemy_candidates(team);
+            let cands = w.enemy_non_structure_candidates(team);
             for c in cands {
                 if c.pos.dist(old_pos) <= 165.0 + c.radius {
                     w.apply_damage(Some(i), c.id, 150.0 * w.heroes[i].stats.skill_dmg_mult);
@@ -575,7 +575,7 @@ fn cast_jin_s2(w: &mut SimWorld, i: usize, up: SkillUpgradeState) {
         let dmg = 210.0 * w.heroes[i].stats.skill_dmg_mult;
         w.heroes[i].furnace_ticks = 0;
         w.heroes[i].furnace_detonate = false;
-        let cands = w.enemy_candidates(team);
+        let cands = w.enemy_non_structure_candidates(team);
         for c in cands {
             if c.pos.dist(pos) <= r + c.radius {
                 w.apply_damage(Some(i), c.id, dmg);
@@ -608,10 +608,13 @@ fn cast_jin_s3(w: &mut SimWorld, i: usize, up: SkillUpgradeState) {
     let mut tg = make_default_telegraph(i, team, target_pos, TelegraphShape::Circle { radius: 130.0 }, 27, dmg);
     tg.slow_ticks = 120;
     tg.slow_factor = 0.60;
-    if up.has_t2(UpgradeChoice::Left) { tg.structure_mult *= 1.40; }
+    if up.has_t2(UpgradeChoice::Left) { tg.damage *= 1.25; }
     if up.has_t2(UpgradeChoice::Right) { tg.pull_to_center = true; }
     if up.has_t3(UpgradeChoice::Left) { tg.spawn_wall_ticks = 210; }
-    if up.has_t3(UpgradeChoice::Right) { tg.structure_mult *= 2.20; }
+    if up.has_t3(UpgradeChoice::Right) {
+        tg.damage *= 1.65;
+        tg.knockup_ticks = tg.knockup_ticks.max(48);
+    }
     w.telegraphs.push(tg);
 }
 
@@ -760,7 +763,7 @@ fn cast_mo_s2(w: &mut SimWorld, i: usize, up: SkillUpgradeState) {
     // Recast Shatter Wall if owned wall with shatter_dmg exists
     if let Some(pos_idx) = w.temp_walls.iter().position(|tw| tw.owner == i && tw.shatter_dmg > 0.0) {
         let tw = w.temp_walls.swap_remove(pos_idx);
-        let cands = w.enemy_candidates(tw.team);
+        let cands = w.enemy_non_structure_candidates(tw.team);
         for c in cands {
             if c.pos.dist(tw.center) <= 185.0 + c.radius {
                 w.apply_damage(Some(i), c.id, tw.shatter_dmg);
@@ -847,7 +850,7 @@ fn cast_xiao_s2(w: &mut SimWorld, i: usize, up: SkillUpgradeState) {
         vamp *= 2.0;
     }
 
-    let cands = w.enemy_candidates(team);
+    let cands = w.enemy_non_structure_candidates(team);
     let mut hero_hits = 0usize;
     let mut total_dealt = 0.0f32;
     for c in cands {
@@ -1011,7 +1014,7 @@ fn cast_shuo_s1(w: &mut SimWorld, i: usize, up: SkillUpgradeState) {
     let pve_bonus = up.has_t2(UpgradeChoice::Right);
     let sustain = up.has_t3(UpgradeChoice::Right);
 
-    let cands = w.enemy_candidates(team);
+    let cands = w.enemy_non_structure_candidates(team);
     let mut hit_hero = false;
     for c in cands {
         let rel = c.pos.sub(pos);
@@ -1205,7 +1208,7 @@ fn cast_kui_s3(w: &mut SimWorld, i: usize, up: SkillUpgradeState) {
             }
         }
         for bp in blast_positions {
-            let cands = w.enemy_candidates(team);
+            let cands = w.enemy_non_structure_candidates(team);
             for c in cands {
                 if c.pos.dist(bp) <= 170.0 + c.radius {
                     w.apply_damage(Some(i), c.id, dmg);
@@ -1244,7 +1247,7 @@ fn cast_kui_s3(w: &mut SimWorld, i: usize, up: SkillUpgradeState) {
     }
 
     for (bpos, brange, bdmg) in barrage_origins {
-        let cands = w.enemy_candidates(team);
+        let cands = w.enemy_non_structure_candidates(team);
         if let Some(t) = select_best_target(bpos, brange, &cands) {
             let dir = t.pos.sub(bpos).normalize_or(Vec2::new(1.0, 0.0));
             for ang in [-0.14f32, 0.0, 0.14] {

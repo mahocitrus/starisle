@@ -116,11 +116,12 @@ pub fn decide_bot_command(world: &SimWorld, hero_index: usize) -> HeroCommand {
                 desired_move = to_target;
             }
 
-            // Cast unlocked ready skills when in effective range.
+            // Cast unlocked ready skills only when a non-structure enemy is in effective range.
+            let skill_candidates = world.enemy_non_structure_candidates(h.team);
             for s in [0usize, 1, 2] {
                 if h.upgrades[s].is_unlocked() && h.skill_charges[s] > 0 {
                     let s_range = effective_skill_range(h.id, s, &h.upgrades[s]);
-                    if dist <= s_range + t.radius {
+                    if select_best_target(h.pos, s_range, &skill_candidates).is_some() {
                         cmd.cast_skill = Some(s);
                         break;
                     }

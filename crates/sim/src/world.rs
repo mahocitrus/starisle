@@ -928,6 +928,72 @@ impl SimWorld {
         out
     }
 
+    /// Enemy targets valid for skills, skill projectiles, zones, telegraphs, dashes, and summons.
+    /// Excludes Towers and Cores so structures cannot be skill-locked, take zero skill damage,
+    /// and allow skill projectiles to pass straight through them.
+    pub fn enemy_non_structure_candidates(&self, my_team: Team) -> Vec<TargetCandidate> {
+        let mut out = Vec::with_capacity(28);
+        for h in &self.heroes {
+            if h.alive && h.team != my_team {
+                out.push(TargetCandidate {
+                    id: TargetId::Hero(h.index),
+                    is_hero: true,
+                    pos: h.pos,
+                    max_hp: h.max_hp,
+                    hp: h.hp,
+                    radius: h.radius,
+                });
+            }
+        }
+        for (i, s) in self.summons.iter().enumerate() {
+            if s.alive && s.team != my_team {
+                out.push(TargetCandidate {
+                    id: TargetId::Summon(i),
+                    is_hero: false,
+                    pos: s.pos,
+                    max_hp: s.max_hp,
+                    hp: s.hp,
+                    radius: s.radius,
+                });
+            }
+        }
+        for (i, m) in self.minions.iter().enumerate() {
+            if m.alive && m.team != my_team {
+                out.push(TargetCandidate {
+                    id: TargetId::Minion(i),
+                    is_hero: false,
+                    pos: m.pos,
+                    max_hp: m.max_hp,
+                    hp: m.hp,
+                    radius: m.radius,
+                });
+            }
+        }
+        for (i, c) in self.camps.iter().enumerate() {
+            if c.alive {
+                out.push(TargetCandidate {
+                    id: TargetId::Camp(i),
+                    is_hero: false,
+                    pos: c.pos,
+                    max_hp: c.max_hp,
+                    hp: c.hp,
+                    radius: c.radius,
+                });
+            }
+        }
+        if self.boss.alive {
+            out.push(TargetCandidate {
+                id: TargetId::Boss,
+                is_hero: false,
+                pos: self.boss.pos,
+                max_hp: self.boss.max_hp,
+                hp: self.boss.hp,
+                radius: self.boss.radius,
+            });
+        }
+        out
+    }
+
     pub fn resolve_entity_pos(&self, pos: Vec2, radius: f32, team: Team) -> (Vec2, bool) {
         let (mut p, mut hit) = self.map.resolve_position(pos, radius);
         for w in &self.temp_walls {
@@ -1313,7 +1379,7 @@ impl SimWorld {
             self.heal_allies_in_radius(i, team, pos, 220.0, 22.5, false);
         }
         if let Some((pos, radius, dps, ended)) = furnace_tick_info {
-            let candidates = self.enemy_candidates(team);
+            let candidates = self.enemy_non_structure_candidates(team);
             for c in candidates {
                 if c.pos.dist(pos) <= radius + c.radius {
                     self.apply_damage(Some(i), c.id, dps * 0.25);
@@ -1439,7 +1505,7 @@ impl SimWorld {
 
         let mut stopped = hit_wall;
         if dash.path_damage > 0.0 || dash.root_on_pass_ticks > 0 || dash.expose_debuff_ticks > 0 {
-            let candidates = self.enemy_candidates(team);
+            let candidates = self.enemy_non_structure_candidates(team);
             for c in candidates {
                 if dash.hit_targets.contains(&c.id) {
                     continue;
@@ -1519,7 +1585,7 @@ impl SimWorld {
             }
             if dash.end_knockup_radius > 0.0 || dash.end_shockwave_damage > 0.0 {
                 let r = dash.end_knockup_radius.max(140.0);
-                let candidates = self.enemy_candidates(team);
+                let candidates = self.enemy_non_structure_candidates(team);
                 for c in candidates {
                     if c.pos.dist(end_pos) <= r + c.radius {
                         if dash.end_shockwave_damage > 0.0 {
@@ -1541,7 +1607,7 @@ impl SimWorld {
 
     pub fn trigger_shield_explosion(&mut self, owner: usize, team: Team, pos: Vec2, dmg: f32, kb: f32, slow_factor: f32) {
         let radius = 185.0;
-        let candidates = self.enemy_candidates(team);
+        let candidates = self.enemy_non_structure_candidates(team);
         for c in candidates {
             if c.pos.dist(pos) <= radius + c.radius {
                 self.apply_damage(Some(owner), c.id, dmg);
@@ -2001,7 +2067,7 @@ impl SimWorld {
             }
         }
         for tg in triggered {
-            let candidates = self.enemy_candidates(tg.team);
+            let candidates = self.enemy_non_structure_candidates(tg.team);
             let mut hero_hits = 0usize;
             for c in candidates {
                 let hit = match tg.shape {
@@ -2022,9 +2088,6 @@ impl SimWorld {
                     continue;
                 }
                 let mut dmg = tg.damage;
-                if matches!(c.id, TargetId::Tower(_) | TargetId::Core(_)) {
-                    dmg *= tg.structure_mult;
-                }
                 if tg.execute_missing_hp_scale > 0.0 && c.max_hp > 0.0 {
                     let missing_pct = ((c.max_hp - c.hp) / c.max_hp).clamp(0.0, 1.0) * 100.0;
                     dmg *= 1.0 + missing_pct * tg.execute_missing_hp_scale;
@@ -2158,8 +2221,8 @@ impl SimWorld {
                 }
             }
 
-            // Enemy hit checks
-            let candidates = self.enemy_candidates(p_team);
+            // Enemy hit checks (structures excluded so skill projectiles pass straight through towers & cores)
+            let candidates = self.enemy_non_structure_candidates(p_team);
             let mut destroy = self.projectiles[i].remaining_dist <= 0.0;
             for c in candidates {
                 if self.projectiles[i].hero_only && !matches!(c.id, TargetId::Hero(_) | TargetId::Camp(_) | TargetId::Boss) {
@@ -2191,7 +2254,7 @@ impl SimWorld {
                         self.heroes[owner].cen_arrow_stacks += 1;
                         if self.heroes[owner].cen_arrow_stacks >= 3 {
                             self.heroes[owner].cen_arrow_stacks = 0;
-                            let blast_cands = self.enemy_candidates(p_team);
+                            let blast_cands = self.enemy_non_structure_candidates(p_team);
                             for bc in blast_cands {
                                 if bc.pos.dist(c.pos) <= 135.0 + bc.radius {
                                     self.apply_damage(Some(owner), bc.id, 140.0 * self.heroes[owner].stats.skill_dmg_mult);
@@ -2362,7 +2425,7 @@ impl SimWorld {
             }
 
             if z_dps > 0.0 && self.tick % 15 == 0 {
-                let cands = self.enemy_candidates(z_team);
+                let cands = self.enemy_non_structure_candidates(z_team);
                 for c in cands {
                     if c.pos.dist(z_pos) <= z_rad + c.radius {
                         self.apply_damage(Some(z_owner), c.id, z_dps * 0.25);
@@ -2523,7 +2586,7 @@ impl SimWorld {
             match kind {
                 SummonKind::Turret => {
                     if self.summons[i].attack_cd_ticks == 0 {
-                        let cands = self.enemy_candidates(team);
+                        let cands = self.enemy_non_structure_candidates(team);
                         if let Some(t) = select_best_target(pos, range, &cands) {
                             self.summons[i].shot_count = self.summons[i].shot_count.wrapping_add(1);
                             let is_beam = self.summons[i].beam_every_3rd && self.summons[i].shot_count % 3 == 0;
@@ -2544,7 +2607,7 @@ impl SimWorld {
                     }
                 }
                 SummonKind::BombBot | SummonKind::MiniBot => {
-                    let cands = self.enemy_candidates(team);
+                    let cands = self.enemy_non_structure_candidates(team);
                     if let Some(t) = select_best_target(pos, range, &cands) {
                         let dir = t.pos.sub(pos).normalize_or(Vec2::new(1.0, 0.0));
                         let spd = self.summons[i].move_speed * overdrive_mult;
@@ -2565,10 +2628,10 @@ impl SimWorld {
 
     fn detonate_bomb_bot(&mut self, bot: &Summon, to_spawn: &mut Vec<Summon>) {
         let radius = if bot.kind == SummonKind::MiniBot { 85.0 } else { 125.0 };
-        let cands = self.enemy_candidates(bot.team);
+        let cands = self.enemy_non_structure_candidates(bot.team);
         for c in cands {
             if c.pos.dist(bot.pos) <= radius + c.radius {
-                let mult = if matches!(c.id, TargetId::Minion(_) | TargetId::Tower(_) | TargetId::Core(_)) {
+                let mult = if matches!(c.id, TargetId::Minion(_) | TargetId::Camp(_)) {
                     bot.structure_mult
                 } else {
                     1.0

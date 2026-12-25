@@ -426,7 +426,7 @@ pub const JIN_SPEC: HeroSpec = HeroSpec {
     name_en: "Jin",
     title_zh: "炉匠",
     title_en: "Forge Smith",
-    role_zh: "灼烧血坦 / 狂战 / 攻城",
+    role_zh: "灼烧血坦 / 狂战 / 重锤",
     role_en: "Juggernaut / Burn Tank / Siege",
     base_max_hp: 940.0,
     base_move_speed: 192.0,
@@ -490,12 +490,12 @@ pub const JIN_SPEC: HeroSpec = HeroSpec {
                 opt("1R", "快炉", "Cooldown", "+15% 全技能减CD", "+15% Ability Haste"),
             ],
             tier2: [
-                opt("2L", "远掷", "Far Throw", "射程+160，对建筑伤+40%", "Range +160, +40% Tower Dmg"),
+                opt("2L", "远掷", "Far Throw", "射程+160，技能伤害+25%", "Range +160, +25% Skill Dmg"),
                 opt("2R", "磁吸砧", "Pull", "落地将周围敌人向中心聚拢", "Pulls Enemies to Center"),
             ],
             tier3: [
                 opt("3L", "铸墙", "Forge Wall", "落地化为3.5秒实体石墙", "3.5s Solid Stone Wall"),
-                opt("3R", "攻城锤", "Siege", "对塔与水晶造成220%伤害", "220% Damage to Structures"),
+                opt("3R", "重锤", "Heavy Anvil", "伤害+65%并击飞0.8秒", "+65% Dmg & 0.8s Knockup"),
             ],
         },
     ],
@@ -958,7 +958,7 @@ pub const KUI_SPEC: HeroSpec = HeroSpec {
             ],
             tier2: [
                 opt("2L", "双偶", "Twin Bots", "2层充能，机偶移速+25%", "2 Charges, Bot MS +25%"),
-                opt("2R", "破城偶", "Demolition", "对小兵与防御塔造成185%伤害", "185% Dmg to Minions/Towers"),
+                opt("2R", "清兵偶", "Wave Bot", "对小兵与野怪造成185%伤害", "185% Dmg to Minions/Camps"),
             ],
             tier3: [
                 opt("3L", "分裂偶", "Cluster", "爆炸分裂出2只50%威力小偶", "Splits into 2 Mini-Bots"),
@@ -973,7 +973,7 @@ pub const KUI_SPEC: HeroSpec = HeroSpec {
             base_cooldown: 11.0,
             tier1: [
                 opt("1L", "齐射", "Salvo", "+25% 攻速", "+25% Attack Speed"),
-                opt("1R", "工匠精研", "Siege Craft", "+25% 召唤物与对塔伤害", "+25% Summon & Tower Dmg"),
+                opt("1R", "工匠精研", "Craft Mastery", "+25% 召唤物伤害", "+25% Summon Dmg"),
             ],
             tier2: [
                 opt("2L", "维修超载", "Repair", "机关回50%血并额外+30%攻速", "Heal 50% + Extra 30% AS"),
