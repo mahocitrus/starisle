@@ -16,7 +16,17 @@ from src.game import (
     Unit,
     assign_roles,
 )
-from src.geometry import BOSS_POSITION, CAMP_POSITIONS, TOP_LANE, quantize8, is_walkable
+from src.geometry import (
+    BASE_CENTERS,
+    BOT_LANE,
+    CENTER,
+    CAMP_POSITIONS,
+    START_POSITIONS,
+    TOP_LANE,
+    lane_path,
+    quantize8,
+    is_walkable,
+)
 from src.heroes import HERO_ORDER, HEROES, UPGRADE_TIERS, effective_skill
 
 
@@ -100,11 +110,16 @@ class HeroDataTests(unittest.TestCase):
 
 class GeometryTests(unittest.TestCase):
     def test_key_positions_are_walkable(self):
-        for p in [(58, 240), (95, 205), (95, 275), (545, 205), (545, 275), (320, 240), (232, 205), (408, 275)]:
+        for p in [
+            *TOP_LANE,
+            *BOT_LANE,
+            *BASE_CENTERS.values(),
+            *CAMP_POSITIONS,
+            CENTER,
+            *START_POSITIONS[0].values(),
+            *START_POSITIONS[1].values(),
+        ]:
             self.assertTrue(is_walkable(*p), p)
-        for lane in (TOP_LANE,):
-            for p in lane:
-                self.assertTrue(is_walkable(*p), p)
 
     def test_eight_direction_quantization(self):
         self.assertAlmostEqual(quantize8(1, 0)[0], 1.0)
@@ -117,16 +132,23 @@ class GeometryTests(unittest.TestCase):
 
     def test_navigation_connects_bases(self):
         g = new_game(human_slot=None)
-        path = g.nav.find_path((56, 240), (584, 240))
+        path = g.nav.find_path(BASE_CENTERS[0], BASE_CENTERS[1])
         self.assertGreater(len(path), 4)
-        self.assertLess(math.dist(path[-1], (584, 240)), 20)
+        self.assertLess(math.dist(path[-1], BASE_CENTERS[1]), 20)
+
+    def test_both_lanes_run_from_own_base_to_enemy_base(self):
+        for team in (0, 1):
+            for lane in ("top", "bottom"):
+                path = lane_path(team, lane)
+                self.assertLess(math.dist(path[0], BASE_CENTERS[team]), 5.0, (team, lane))
+                self.assertLess(math.dist(path[-1], BASE_CENTERS[1 - team]), 5.0, (team, lane))
 
 
 class TargetingTests(unittest.TestCase):
     def _isolated(self):
         g = new_game(human_slot=None)
         h = g.blue_heroes[0]
-        h.x, h.y = 320.0, 240.0
+        h.x, h.y = CENTER
         # Park real red heroes outside every range we query here.
         for r in g.red_heroes:
             r.x, r.y = 10.0, 10.0
@@ -135,10 +157,10 @@ class TargetingTests(unittest.TestCase):
     def test_heroes_first_then_highest_max_hp(self):
         g, h = self._isolated()
         r = g.red_heroes
-        r[0].x, r[0].y = 340.0, 240.0  # 衡, 1750
-        r[1].x, r[1].y = 352.0, 240.0  # 鸦, 1120
-        r[2].x, r[2].y = 365.0, 240.0  # 岑, 1000
-        boss = Unit(-1, "boss", "测试野怪", 330.0, 240.0, 99999.0, radius=20.0)
+        r[0].x, r[0].y = CENTER[0] + 20.0, CENTER[1]  # 衡, 1750
+        r[1].x, r[1].y = CENTER[0] + 32.0, CENTER[1]  # 鸦, 1120
+        r[2].x, r[2].y = CENTER[0] + 45.0, CENTER[1]  # 岑, 1000
+        boss = Unit(-1, "boss", "测试野怪", CENTER[0] + 10.0, CENTER[1], 99999.0, radius=20.0)
         g.units.append(boss)
         # Even with a 99999-HP non-hero in range, an enemy hero is preferred.
         self.assertIs(g.hero_target(h, 80.0), r[0])
@@ -149,15 +171,15 @@ class TargetingTests(unittest.TestCase):
 
     def test_nearest_tie_break_for_same_max_hp(self):
         g, h = self._isolated()
-        near = Unit(1, "minion", "近", 320.0 + 45.0, 240.0, 300.0, radius=4.0)
-        far = Unit(1, "minion", "远", 320.0 + 65.0, 240.0, 300.0, radius=4.0)
+        near = Unit(1, "minion", "近", CENTER[0] + 45.0, CENTER[1], 300.0, radius=4.0)
+        far = Unit(1, "minion", "远", CENTER[0] + 65.0, CENTER[1], 300.0, radius=4.0)
         g.units.extend([near, far])
         self.assertIs(g.hero_target(h, 100.0), near)
 
     def test_lower_hp_ratio_tie_break(self):
         g, h = self._isolated()
-        left = Unit(1, "minion", "左", 320.0 - 50.0, 240.0, 300.0, radius=4.0)
-        right = Unit(1, "minion", "右", 320.0 + 50.0, 240.0, 300.0, radius=4.0)
+        left = Unit(1, "minion", "左", CENTER[0] - 50.0, CENTER[1], 300.0, radius=4.0)
+        right = Unit(1, "minion", "右", CENTER[0] + 50.0, CENTER[1], 300.0, radius=4.0)
         left.hp = 150.0
         right.hp = 250.0
         g.units.extend([left, right])
@@ -165,7 +187,7 @@ class TargetingTests(unittest.TestCase):
 
     def test_hero_target_ignores_protected_core(self):
         g, h = self._isolated()
-        h.x, h.y = 500.0, 240.0
+        h.x, h.y = g.cores[1].x - 20.0, g.cores[1].y
         for t in g.towers[1].values():
             t.x, t.y = 10.0, 10.0
         self.assertFalse(g.core_open(1))
@@ -305,9 +327,9 @@ class SkillSmokeTests(unittest.TestCase):
             red = others[2:5]
             g = new_game(blue=blue, red=red, human_slot=None, seed=2, time=1.0)
             hero = g.blue_heroes[0]
-            hero.x, hero.y = 320.0, 240.0
+            hero.x, hero.y = CENTER
             for i, r in enumerate(g.red_heroes):
-                r.x, r.y = 342.0 + i * 13.0, 240.0
+                r.x, r.y = CENTER[0] + 22.0 + i * 13.0, CENTER[1]
                 r.max_hp = 5000.0
                 r.hp = 5000.0
             for idx in range(3):
@@ -331,9 +353,9 @@ class PlayerInputTests(unittest.TestCase):
     def test_human_move_basic_and_skill_input_path(self):
         g = new_game(human_slot=0)
         h = g.human
-        h.x, h.y = 320.0, 240.0
+        h.x, h.y = CENTER
         target = g.red_heroes[0]
-        target.x, target.y = 345.0, 240.0
+        target.x, target.y = CENTER[0] + 25.0, CENTER[1]
         target.max_hp = 5000.0
         target.hp = 5000.0
         for other in g.red_heroes[1:]:

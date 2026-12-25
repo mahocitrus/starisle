@@ -1,7 +1,9 @@
 """Fixed map geometry, movement helpers and a small A* navigator.
 
-Coordinates are the 640 x 480 design coordinates from the map blueprint.
-Rendering scales them to the 960 x 720 logical canvas.
+The blueprint's 640 x 480 layout is enlarged by MAP_SCALE (1.5) to give the
+arena more room: world coordinates are 960 x 720.  Terrain dimensions scale
+with the layout, while unit sizes, speeds and combat ranges stay the same, so
+the extra space is real playable room rather than a cosmetic zoom.
 """
 
 from __future__ import annotations
@@ -10,37 +12,44 @@ import heapq
 import math
 from typing import Callable, Iterable
 
-WORLD_W = 640
-WORLD_H = 480
+MAP_SCALE = 1.5
+WORLD_W = int(640 * MAP_SCALE)
+WORLD_H = int(480 * MAP_SCALE)
 
-TOP_LANE = [
+_TOP_LANE_BASE = [
     (58, 240), (95, 205), (165, 142), (240, 108), (320, 92),
     (400, 108), (475, 142), (545, 205), (582, 240),
 ]
-BOT_LANE = [(640 - x, 480 - y) for x, y in TOP_LANE]
+TOP_LANE = [(x * MAP_SCALE, y * MAP_SCALE) for x, y in _TOP_LANE_BASE]
+BOT_LANE = [(WORLD_W - x, WORLD_H - y) for x, y in TOP_LANE]
 
-BASE_CENTERS = {0: (56.0, 240.0), 1: (584.0, 240.0)}
-SPAWN_POSITIONS = {0: (38.0, 240.0), 1: (602.0, 240.0)}
-CORE_POSITIONS = {0: (56.0, 240.0), 1: (584.0, 240.0)}
+BASE_CENTERS = {0: (56.0 * MAP_SCALE, 240.0 * MAP_SCALE), 1: (584.0 * MAP_SCALE, 240.0 * MAP_SCALE)}
+SPAWN_POSITIONS = {0: (38.0 * MAP_SCALE, 240.0 * MAP_SCALE), 1: (602.0 * MAP_SCALE, 240.0 * MAP_SCALE)}
+CORE_POSITIONS = dict(BASE_CENTERS)
 TOWER_POSITIONS = {
-    0: {"top": (174.0, 138.0), "bottom": (174.0, 342.0)},
-    1: {"top": (466.0, 138.0), "bottom": (466.0, 342.0)},
+    0: {"top": (174.0 * MAP_SCALE, 138.0 * MAP_SCALE), "bottom": (174.0 * MAP_SCALE, 342.0 * MAP_SCALE)},
+    1: {"top": (466.0 * MAP_SCALE, 138.0 * MAP_SCALE), "bottom": (466.0 * MAP_SCALE, 342.0 * MAP_SCALE)},
 }
-CAMP_POSITIONS = [(232.0, 205.0), (408.0, 275.0)]
-BOSS_POSITION = (320.0, 240.0)
-CENTER = (320.0, 240.0)
+CAMP_POSITIONS = [(232.0 * MAP_SCALE, 205.0 * MAP_SCALE), (408.0 * MAP_SCALE, 275.0 * MAP_SCALE)]
+BOSS_POSITION = (320.0 * MAP_SCALE, 240.0 * MAP_SCALE)
+CENTER = BOSS_POSITION
+START_POSITIONS = {
+    0: {"top": TOP_LANE[1], "bottom": BOT_LANE[1], "jungle": (78.0 * MAP_SCALE, 226.0 * MAP_SCALE)},
+    1: {"top": TOP_LANE[-2], "bottom": BOT_LANE[-2], "jungle": (562.0 * MAP_SCALE, 254.0 * MAP_SCALE)},
+}
 
-LANE_HALF_WIDTH = 32.0
-JUNGLE_RX = 145.0
-JUNGLE_RY = 94.0
-BASE_RX = 48.0
-BASE_RY = 56.0
-GATE_HALF_WIDTH = 21.0
+LANE_HALF_WIDTH = 32.0 * MAP_SCALE
+JUNGLE_RX = 145.0 * MAP_SCALE
+JUNGLE_RY = 94.0 * MAP_SCALE
+BASE_RX = 48.0 * MAP_SCALE
+BASE_RY = 56.0 * MAP_SCALE
+GATE_HALF_WIDTH = 21.0 * MAP_SCALE
+BASE_HEAL_RADIUS = 66.0 * MAP_SCALE
 GATE_SEGMENTS = [
-    (232.0, 112.0, 232.0, 202.0),
-    (400.0, 108.0, 400.0, 200.0),
-    (240.0, 372.0, 240.0, 280.0),
-    (408.0, 368.0, 408.0, 278.0),
+    (232.0 * MAP_SCALE, 112.0 * MAP_SCALE, 232.0 * MAP_SCALE, 202.0 * MAP_SCALE),
+    (400.0 * MAP_SCALE, 108.0 * MAP_SCALE, 400.0 * MAP_SCALE, 200.0 * MAP_SCALE),
+    (240.0 * MAP_SCALE, 372.0 * MAP_SCALE, 240.0 * MAP_SCALE, 280.0 * MAP_SCALE),
+    (408.0 * MAP_SCALE, 368.0 * MAP_SCALE, 408.0 * MAP_SCALE, 278.0 * MAP_SCALE),
 ]
 
 
@@ -117,8 +126,11 @@ def nearest_progress_on_path(pos: tuple[float, float], points: list[tuple[float,
 
 
 def lane_path(team: int, lane: str) -> list[tuple[float, float]]:
-    base = TOP_LANE if lane == "top" else BOT_LANE
-    return list(base if team == 0 else reversed(base))
+    if lane == "top":
+        # TOP_LANE is authored from the blue base to the red base.
+        return list(TOP_LANE if team == 0 else reversed(TOP_LANE))
+    # BOT_LANE is its point reflection, so it runs red base -> blue base.
+    return list(reversed(BOT_LANE) if team == 0 else BOT_LANE)
 
 
 def _in_ellipse(x: float, y: float, cx: float, cy: float, rx: float, ry: float) -> bool:
@@ -137,16 +149,15 @@ def is_walkable(x: float, y: float, margin: float = 0.0) -> bool:
     if not (6 <= x <= WORLD_W - 6 and 6 <= y <= WORLD_H - 6):
         return False
     # bases
-    if _in_ellipse(x, y, 56, 240, BASE_RX - margin, BASE_RY - margin):
-        return True
-    if _in_ellipse(x, y, 584, 240, BASE_RX - margin, BASE_RY - margin):
-        return True
+    for cx, cy in BASE_CENTERS.values():
+        if _in_ellipse(x, y, cx, cy, BASE_RX - margin, BASE_RY - margin):
+            return True
     # two curved lanes
     half = LANE_HALF_WIDTH - margin
     if half > 0 and (_near_any_segment(x, y, TOP_LANE, half) or _near_any_segment(x, y, BOT_LANE, half)):
         return True
     # central jungle
-    if _in_ellipse(x, y, 320, 240, JUNGLE_RX - margin, JUNGLE_RY - margin):
+    if _in_ellipse(x, y, CENTER[0], CENTER[1], JUNGLE_RX - margin, JUNGLE_RY - margin):
         return True
     # four gates
     half_gate = GATE_HALF_WIDTH - margin * 0.5
@@ -181,7 +192,7 @@ def nearest_walkable(x: float, y: float, max_radius: float = 64.0, step: float =
             if is_walkable(nx, ny):
                 return nx, ny
         r += step
-    return (58.0, 240.0) if x < 320 else (582.0, 240.0)
+    return BASE_CENTERS[0] if x < WORLD_W / 2 else BASE_CENTERS[1]
 
 
 class NavGrid:

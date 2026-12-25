@@ -26,7 +26,7 @@ from src.app import App
 from src.bot import _bot_wants_skill, _goal_for_bot
 from src.draft import Draft
 from src.game import Game
-from src.geometry import dist, normalize, quantize8
+from src.geometry import BASE_CENTERS, dist, normalize, quantize8
 from src.heroes import HERO_ORDER
 
 OUT = ROOT / "store"
@@ -177,7 +177,7 @@ def drive_and_capture(app: App, blue: list[str], red: list[str], human_slot: int
             enemies = [e for e in g.red_heroes if e.alive and dist(h.x, h.y, e.x, e.y) < 240.0]
             effects = len(g.pending) + len(g.zones) + len(g.projectiles) + len(g.beams)
             visible_effects = len(g.pending) + len(g.zones) + len(g.projectiles)
-            away_from_base = dist(h.x, h.y, 56.0, 240.0) > 90.0
+            away_from_base = dist(h.x, h.y, *BASE_CENTERS[0]) > 135.0
             if enemies and effects >= 6 and visible_effects >= 1 and away_from_base:
                 app.scene = "game"
                 app.game = g

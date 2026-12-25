@@ -27,10 +27,17 @@ from .game import (
 )
 from .geometry import (
     BASE_CENTERS,
+    BASE_RX,
+    BASE_RY,
     BOSS_POSITION,
     BOT_LANE,
     CAMP_POSITIONS,
+    CENTER,
+    GATE_HALF_WIDTH,
     GATE_SEGMENTS,
+    JUNGLE_RX,
+    JUNGLE_RY,
+    LANE_HALF_WIDTH,
     TOP_LANE,
     WORLD_H,
     WORLD_W,
@@ -42,9 +49,11 @@ from .heroes import HEROES, HERO_ORDER, ROLE_LABEL
 
 CANVAS_W, CANVAS_H = 960, 720
 WORLD_SCALE = 1.5
-# The match camera is a zoomed follow view, not the full arena.  1.7 on top of
-# the map canvas scale shows about 376 x 282 design units around the player.
-CAMERA_ZOOM = 1.7
+# The arena was enlarged to 960 x 720 design units; the world layer is drawn at
+# WORLD_SCALE and the match camera shows a 1.45x crop of that larger arena.
+WORLD_PX_W = int(round(WORLD_W * WORLD_SCALE))
+WORLD_PX_H = int(round(WORLD_H * WORLD_SCALE))
+CAMERA_ZOOM = 1.45
 MINIMAP_RECT = pygame.Rect(776, 510, 170, 128)
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -143,7 +152,7 @@ class App:
         else:
             self.window = pygame.display.set_mode((CANVAS_W, CANVAS_H), pygame.RESIZABLE)
         self.canvas = pygame.Surface((CANVAS_W, CANVAS_H)).convert()
-        self._world_layer = pygame.Surface((CANVAS_W, CANVAS_H)).convert()
+        self._world_layer = pygame.Surface((WORLD_PX_W, WORLD_PX_H)).convert()
         self.clock = pygame.time.Clock()
         self.running = True
         self._fonts: dict[tuple[int, bool], pygame.font.Font] = {}
@@ -175,7 +184,8 @@ class App:
             except pygame.error:
                 self.joystick = None
 
-        self.map_bg = self._build_map_background()
+        self.world_bg = self._build_map_background()
+        self.map_bg = pygame.transform.smoothscale(self.world_bg, (CANVAS_W, CANVAS_H))
         self._bg_dots = self._build_dots()
         self._minimap_bg = self._build_minimap_bg()
 
@@ -196,10 +206,10 @@ class App:
     def _P(self, x: float, y: float) -> tuple[int, int]:
         return int(round(x * WORLD_SCALE)), int(round(y * WORLD_SCALE))
 
-    def _build_dots(self) -> pygame.Surface:
-        s = pygame.Surface((CANVAS_W, CANVAS_H), pygame.SRCALPHA)
-        for y in range(22, CANVAS_H, 39):
-            for x in range(18, CANVAS_W, 39):
+    def _build_dots(self, size: tuple[int, int] = (CANVAS_W, CANVAS_H)) -> pygame.Surface:
+        s = pygame.Surface(size, pygame.SRCALPHA)
+        for y in range(22, size[1], 39):
+            for x in range(18, size[0], 39):
                 pygame.draw.circle(s, (24, 44, 56, 160), (x, y), 2)
         return s
 
@@ -214,13 +224,13 @@ class App:
         return [self._P(x, y) for x, y in (TOP_LANE if lane == "top" else BOT_LANE)]
 
     def _build_map_background(self) -> pygame.Surface:
-        s = pygame.Surface((CANVAS_W, CANVAS_H)).convert()
+        s = pygame.Surface((WORLD_PX_W, WORLD_PX_H)).convert()
         s.fill(rgb(WALL))
-        s.blit(self._build_dots(), (0, 0))
+        s.blit(self._build_dots((WORLD_PX_W, WORLD_PX_H)), (0, 0))
         outline = rgb("#6E9EB5")
         floor = rgb(FLOOR)
         jungle_col = rgb(JUNGLE)
-        half = int(32 * WORLD_SCALE)
+        half = int(LANE_HALF_WIDTH * WORLD_SCALE)
         border = 5
 
         def lane_shape(color, extra: int) -> None:
@@ -235,7 +245,7 @@ class App:
         def base_shape(color, extra: int) -> None:
             for center in BASE_CENTERS.values():
                 cx, cy = self._P(*center)
-                rect = pygame.Rect(0, 0, int(48 * WORLD_SCALE) * 2 + extra * 2, int(56 * WORLD_SCALE) * 2 + extra * 2)
+                rect = pygame.Rect(0, 0, int(BASE_RX * WORLD_SCALE) * 2 + extra * 2, int(BASE_RY * WORLD_SCALE) * 2 + extra * 2)
                 rect.center = (cx, cy)
                 pygame.draw.ellipse(s, color, rect)
             if extra:
@@ -244,13 +254,13 @@ class App:
         def gate_shape(color, extra: int) -> None:
             for x0, y0, x1, y1 in GATE_SEGMENTS:
                 a, b = self._P(x0, y0), self._P(x1, y1)
-                pygame.draw.line(s, color, a, b, int(42 * WORLD_SCALE) + extra * 2)
-                pygame.draw.circle(s, color, a, int(21 * WORLD_SCALE) + extra)
-                pygame.draw.circle(s, color, b, int(21 * WORLD_SCALE) + extra)
+                pygame.draw.line(s, color, a, b, int(2 * GATE_HALF_WIDTH * WORLD_SCALE) + extra * 2)
+                pygame.draw.circle(s, color, a, int(GATE_HALF_WIDTH * WORLD_SCALE) + extra)
+                pygame.draw.circle(s, color, b, int(GATE_HALF_WIDTH * WORLD_SCALE) + extra)
 
         def jungle_shape(color, extra: int) -> None:
-            cx, cy = self._P(320, 240)
-            rect = pygame.Rect(0, 0, int(290 * WORLD_SCALE) + extra * 2, int(188 * WORLD_SCALE) + extra * 2)
+            cx, cy = self._P(*CENTER)
+            rect = pygame.Rect(0, 0, int(2 * JUNGLE_RX * WORLD_SCALE) + extra * 2, int(2 * JUNGLE_RY * WORLD_SCALE) + extra * 2)
             rect.center = (cx, cy)
             pygame.draw.ellipse(s, color, rect)
 
@@ -269,7 +279,7 @@ class App:
         # Team bases.
         for team, center in BASE_CENTERS.items():
             cx, cy = self._P(*center)
-            rect = pygame.Rect(0, 0, int(96 * WORLD_SCALE), int(112 * WORLD_SCALE))
+            rect = pygame.Rect(0, 0, int(2 * BASE_RX * WORLD_SCALE), int(2 * BASE_RY * WORLD_SCALE))
             rect.center = (cx, cy)
             pygame.draw.ellipse(s, rgb(BLUE_DARK if team == 0 else RED_DARK), rect)
         # Boss arena and the two camps.
@@ -901,7 +911,7 @@ class App:
         s = self.canvas
         assert g is not None
         world = self._world_layer
-        world.blit(self.map_bg, (0, 0))
+        world.blit(self.world_bg, (0, 0))
         self._draw_zones(world, g)
         self._draw_units(world, g)
         self._draw_beams_and_fx(world, g)
@@ -982,7 +992,7 @@ class App:
         pygame.draw.rect(s, rgb("#6C93A8"), rect.inflate(4, 4), 2, border_radius=8)
 
     def _draw_zones(self, s: pygame.Surface, g: Game) -> None:
-        overlay = pygame.Surface((CANVAS_W, CANVAS_H), pygame.SRCALPHA)
+        overlay = pygame.Surface(s.get_size(), pygame.SRCALPHA)
         # Pending telegraphs: cones and self AOE bursts.
         for pe in g.pending:
             hero = pe.caster
@@ -1206,7 +1216,7 @@ class App:
             pass
 
     def _draw_beams_and_fx(self, s: pygame.Surface, g: Game) -> None:
-        overlay = pygame.Surface((CANVAS_W, CANVAS_H), pygame.SRCALPHA)
+        overlay = pygame.Surface(s.get_size(), pygame.SRCALPHA)
         for b in g.beams:
             a = max(0.0, min(1.0, b.ttl / 0.12))
             ax, ay = self._P(b.x1, b.y1)

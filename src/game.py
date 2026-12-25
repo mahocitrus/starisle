@@ -13,11 +13,13 @@ from dataclasses import dataclass, field
 
 from .geometry import (
     BASE_CENTERS,
+    BASE_HEAL_RADIUS,
     BOSS_POSITION,
     CAMP_POSITIONS,
     CORE_POSITIONS,
     LANE_HALF_WIDTH,
     SPAWN_POSITIONS,
+    START_POSITIONS,
     TOWER_POSITIONS,
     WORLD_H,
     WORLD_W,
@@ -63,7 +65,8 @@ MINION_HP = 230.0
 MINION_DAMAGE = 14.0
 MINION_RANGE = 36.0
 MINION_INTERVAL = 1.0
-MINION_SPEED = 54.0
+ARENA_SPEED_SCALE = 1.2
+MINION_SPEED = 54.0 * ARENA_SPEED_SCALE
 HERO_MAX_HP_GROWTH = 0.07
 HERO_AD_GROWTH = 0.05
 HUMAN_COLOR = (255, 255, 255)
@@ -74,7 +77,7 @@ _NAV: NavGrid | None = None
 def get_nav() -> NavGrid:
     global _NAV
     if _NAV is None:
-        _NAV = NavGrid(8.0)
+        _NAV = NavGrid(12.0)
     return _NAV
 
 
@@ -100,9 +103,7 @@ def assign_roles(hero_keys: list[str], human_slot: int | None = None) -> list[st
 
 
 def start_positions(team: int, role: str) -> tuple[float, float]:
-    if team == 0:
-        return {"top": (95.0, 205.0), "bottom": (95.0, 275.0), "jungle": (78.0, 226.0)}[role]
-    return {"top": (545.0, 205.0), "bottom": (545.0, 275.0), "jungle": (562.0, 254.0)}[role]
+    return START_POSITIONS[team][role]
 
 
 class Unit:
@@ -185,7 +186,7 @@ class Hero(Unit):
             attack_damage=float(data["attack_damage"]),
             attack_range=float(data["attack_range"]),
             attack_interval=float(data["attack_interval"]),
-            move_speed=float(data["move_speed"]),
+            move_speed=float(data["move_speed"]) * ARENA_SPEED_SCALE,
         )
         self.key = key
         self.title = data["title"]
@@ -1130,7 +1131,7 @@ class Game:
             # Out-of-combat regeneration and a strong healing aura at the base.
             if self.time - h.last_combat_time >= 4.0:
                 h.hp = min(h.max_hp, h.hp + h.max_hp * 0.02 * dt)
-            if dist(h.x, h.y, BASE_CENTERS[h.team][0], BASE_CENTERS[h.team][1]) <= 66.0:
+            if dist(h.x, h.y, BASE_CENTERS[h.team][0], BASE_CENTERS[h.team][1]) <= BASE_HEAL_RADIUS:
                 h.hp = min(h.max_hp, h.hp + h.max_hp * 0.12 * dt)
 
     # -------------------------------------------------------------- effect tick

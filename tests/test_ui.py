@@ -11,6 +11,7 @@ import pygame
 from src.app import App, InputFrame
 from src.draft import Draft
 from src.game import Game
+from src.geometry import CENTER, WORLD_H, WORLD_W
 from src.heroes import HERO_ORDER
 
 
@@ -186,21 +187,21 @@ class HeadlessUITests(unittest.TestCase):
         app.start_game(["pan", "zheng", "che"], ["heng", "ya", "cen"], human_slot=0)
         game = app.game
         human = game.human
-        human.x, human.y = 320.0, 240.0
+        human.x, human.y = CENTER
         camera = app._camera_view(game)
         self.assertIsNotNone(camera)
         left, top, view_w, view_h = camera
-        self.assertLess(view_w, 640.0)
-        self.assertLess(view_h, 480.0)
-        self.assertAlmostEqual(left + view_w / 2.0, 320.0)
-        self.assertAlmostEqual(top + view_h / 2.0, 240.0)
+        self.assertLess(view_w, WORLD_W)
+        self.assertLess(view_h, WORLD_H)
+        self.assertAlmostEqual(left + view_w / 2.0, CENTER[0])
+        self.assertAlmostEqual(top + view_h / 2.0, CENTER[1])
         human.x, human.y = 5.0, 5.0
         left, top, _, _ = app._camera_view(game)
         self.assertEqual((left, top), (0.0, 0.0))
-        human.x, human.y = 635.0, 475.0
+        human.x, human.y = WORLD_W - 5.0, WORLD_H - 5.0
         left, top, view_w, view_h = app._camera_view(game)
-        self.assertAlmostEqual(left + view_w, 640.0)
-        self.assertAlmostEqual(top + view_h, 480.0)
+        self.assertAlmostEqual(left + view_w, WORLD_W)
+        self.assertAlmostEqual(top + view_h, WORLD_H)
         app.draw()
 
 
