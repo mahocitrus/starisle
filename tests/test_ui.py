@@ -78,6 +78,23 @@ class HeadlessUITests(unittest.TestCase):
         self.assertIsNotNone(app.game)
         self.assertEqual(app.game.human.slot, app.choose_selected)
 
+    def test_choose_y_opens_hero_kit_and_cycles_candidates(self):
+        app = App()
+        app.draft = Draft()
+        app.draft.blue_picks = ["lan", "zheng", "pan"]
+        app.draft.red_picks = ["heng", "ya", "cen"]
+        app.scene = "choose"
+        app.choose_selected = 0
+        app.handle_input(frame(pressed={"Y"}), 0.016)
+        self.assertTrue(app.kit_open)
+        app.draw()
+        app.handle_input(InputFrame((0.0, 0.0), set(), set(), ["right"], None, (0.0, 0.0)), 0.016)
+        self.assertEqual(app.choose_selected, 1)
+        self.assertTrue(app.kit_open)
+        app.handle_input(frame(pressed={"B"}), 0.016)
+        self.assertFalse(app.kit_open)
+        self.assertEqual(app.scene, "choose")
+
     def test_title_difficulty_and_practice_mode_carry_into_the_match(self):
         app = App()
         app.scene = "title"

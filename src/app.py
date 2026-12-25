@@ -49,7 +49,7 @@ from .geometry import (
     path_length,
     quantize8,
 )
-from .heroes import HEROES, HERO_ORDER, PASSIVES, ROLE_LABEL
+from .heroes import HEROES, HERO_ORDER, PASSIVES, ROLE_LABEL, upgrade_options
 
 CANVAS_W, CANVAS_H = 960, 720
 WORLD_SCALE = 1.0
@@ -173,6 +173,7 @@ class App:
         self.tutorial_open = False
         self.tutorial_page = 0
         self.tutorial_seen = False
+        self.kit_open = False
         self.draft: Draft | None = None
         self.draft_selected = 0
         self.bot_timer = 0.0
@@ -491,6 +492,7 @@ class App:
         self.pause_open = False
         self.shop_open = False
         self.shop_upgrade_base = None
+        self.kit_open = False
 
     def start_game(
         self,
@@ -525,6 +527,7 @@ class App:
         self.shop_selected = 0
         self.shop_upgrade_base = None
         self.shop_upgrade_choice = 0
+        self.kit_open = False
 
     def _open_upgrade_overlay_if_needed(self) -> None:
         g = self.game
@@ -611,6 +614,9 @@ class App:
     def handle_input(self, inp: InputFrame, dt: float) -> None:
         if self.tutorial_open:
             self._handle_tutorial(inp)
+            return
+        if self.kit_open:
+            self._handle_hero_kit(inp)
             return
         if self.scene == "title":
             if any(direction in ("left", "right") for direction in inp.dirs):
@@ -711,6 +717,10 @@ class App:
         if not self.draft.blue_picks:
             self.scene = "title"
             return
+        if "Y" in inp.pressed:
+            self.kit_open = True
+            self.audio.play("ui_confirm")
+            return
         clicked = None
         if inp.click is not None:
             for i, rect in enumerate(self._choose_card_rects()):
@@ -732,6 +742,81 @@ class App:
         elif "B" in inp.pressed:
             self.audio.play("ui_back")
             self.scene = "title"
+
+    def _handle_hero_kit(self, inp: InputFrame) -> None:
+        if self.draft is None or not self.draft.blue_picks:
+            self.kit_open = False
+            return
+        if "B" in inp.pressed or "Y" in inp.pressed or "A" in inp.pressed:
+            self.audio.play("ui_back")
+            self.kit_open = False
+            return
+        moved = False
+        for direction in inp.dirs:
+            if direction in ("left", "up"):
+                self.choose_selected = (self.choose_selected - 1) % len(self.draft.blue_picks)
+                moved = True
+            elif direction in ("right", "down"):
+                self.choose_selected = (self.choose_selected + 1) % len(self.draft.blue_picks)
+                moved = True
+        if moved:
+            self.audio.play("ui_move")
+
+    def _skill_summary(self, skill: dict) -> str:
+        shape_names = {
+            "line": "直线弹道", "cone": "扇形", "zone": "区域",
+            "self_aoe": "自身范围", "self_buff": "自身／队伍增益", "dash": "位移", "single": "单体",
+        }
+        parts: list[str] = []
+        if skill.get("shape") in shape_names:
+            parts.append(shape_names[skill["shape"]])
+        if skill.get("damage", 0) > 0:
+            parts.append(f"伤害 {int(skill['damage'])}")
+        if int(skill.get("hits", 1)) > 1:
+            parts.append(f"{int(skill['hits'])} 段")
+        if skill.get("heal", 0) > 0:
+            parts.append(f"治疗 {int(skill['heal'])}")
+        if skill.get("self_heal", 0) > 0:
+            parts.append(f"自疗 {int(skill['self_heal'])}")
+        if skill.get("shield", 0) > 0:
+            parts.append(f"护盾 {int(skill['shield'])}")
+        if skill.get("speed_buff_pct", 0) > 0:
+            parts.append(f"加速 {round(skill['speed_buff_pct'] * 100)}%")
+        if skill.get("slow", 0) > 0:
+            parts.append(f"减速 {round(skill['slow'] * 100)}%")
+        if skill.get("root_duration", 0) > 0:
+            parts.append(f"定身 {skill['root_duration']:g}s")
+        for knockback_key in ("knockback_first", "knockback"):
+            if skill.get(knockback_key, 0) > 0:
+                parts.append(f"击退 {int(skill[knockback_key])}")
+                break
+        if skill.get("pull_first_hero", 0) > 0:
+            parts.append(f"拉近 {int(skill['pull_first_hero'])}")
+        if skill.get("execute_bonus", 0) > 0:
+            parts.append(f"处决 +{round(skill['execute_bonus'] * 100)}%")
+        if skill.get("zone_damage", 0) > 0:
+            parts.append(f"区域伤害 {int(skill['zone_damage'])}/跳")
+        if skill.get("zone_trigger_damage", 0) > 0:
+            parts.append(f"触发伤害 {int(skill['zone_trigger_damage'])}")
+        if skill.get("zone_duration", 0) > 0:
+            parts.append(f"持续 {skill['zone_duration']:g}s")
+        if skill.get("zone_pull", 0) > 0:
+            parts.append(f"牵引 {int(skill['zone_pull'])}")
+        if skill.get("zone_root_after", 0) > 0:
+            parts.append(f"定身延迟 {skill['zone_root_after']:g}s")
+        if skill.get("zone_root_duration", 0) > 0:
+            parts.append(f"定身 {skill['zone_root_duration']:g}s")
+        if skill.get("zone_slow", 0) > 0:
+            parts.append(f"减速 {round(skill['zone_slow'] * 100)}%")
+        if skill.get("zone_silence"):
+            parts.append("沉默")
+        if skill.get("zone_trigger_root", 0) > 0:
+            parts.append(f"触发定身 {skill['zone_trigger_root']:g}s")
+        if skill.get("backstep", 0) > 0:
+            parts.append(f"后撤 {int(skill['backstep'])}")
+        if skill.get("recast_window", 0) > 0:
+            parts.append(f"返回窗口 {skill['recast_window']:g}s")
+        return " · ".join(parts) if parts else "功能技能"
 
     def _upgrade_card_rects(self) -> list[pygame.Rect]:
         n = len(self.upgrade_options or [])
@@ -788,6 +873,7 @@ class App:
         self.pause_open = False
         self.shop_open = False
         self.shop_upgrade_base = None
+        self.kit_open = False
 
     def _pause_button_rects(self) -> list[pygame.Rect]:
         return [pygame.Rect(270, 292 + i * 62, 420, 54) for i in range(4)]
@@ -989,6 +1075,8 @@ class App:
                 self._draw_upgrade_overlay()
         if self.tutorial_open:
             self._draw_tutorial_overlay()
+        if self.kit_open and self.scene == "choose":
+            self._draw_hero_kit_overlay()
 
     def _draw_text(self, surf: pygame.Surface, text: str, size: int, color, pos, bold: bool = False, anchor="topleft") -> pygame.Rect:
         img = self.F(size, bold).render(text, True, rgb(color))
@@ -1051,7 +1139,7 @@ class App:
         for line in controls:
             self._draw_text(s, line, 18, MUTED, (CANVAS_W // 2, y), False, "center")
             y += 25
-        self._draw_text(s, "v0.15 · 连杀与终结赏金 · 极速对决／装备双分支／专属质变／被动 · 队友与对手由 bot 控制", 16, "#7896A8", (CANVAS_W // 2, 700), False, "center")
+        self._draw_text(s, "v0.16 · 英雄档案 · 连杀赏金／极速对决／装备双分支／专属质变 · 队友与对手由 bot 控制", 16, "#7896A8", (CANVAS_W // 2, 700), False, "center")
 
     def _hero_emblem(self, surf: pygame.Surface, cx: int, cy: int, r: int, key: str, ring=None, dim: bool = False) -> None:
         data = HEROES[key]
@@ -1165,13 +1253,46 @@ class App:
         for i, key in enumerate(self.draft.blue_picks):
             self._draw_hero_card(rects[i], key, state="blue_pick", selected=(i == self.choose_selected), big=True)
         self._panel(s, pygame.Rect(200, 574, 560, 58), fill="#163242", outline=GOLD, radius=16)
-        choose_hint = "方向键切换 · A 确认出战" if self.web else "方向键切换 · A 确认出战 · 点击卡片直接选择"
+        choose_hint = "方向键切换 · A 确认出战 · Y 英雄档案" if self.web else "方向键 · A 出战 · Y 档案 · 点击选择"
         self._draw_text(s, choose_hint, 19, GOLD_LIGHT, (CANVAS_W // 2, 603), True, "center")
         self._draw_text(s, "选中一名你愿意操作的英雄，开始对局。", 14, MUTED, (CANVAS_W // 2, 650), False, "center")
         if self.draft.blue_picks:
             selected_key = self.draft.blue_picks[self.choose_selected % len(self.draft.blue_picks)]
             passive = PASSIVES.get(selected_key, {"name": "", "desc": ""})
             self._draw_text(s, f"被动 · {passive['name']}：{passive['desc']}", 14, GOLD_LIGHT, (CANVAS_W // 2, 675), True, "center")
+
+    def _draw_hero_kit_overlay(self) -> None:
+        s = self.canvas
+        assert self.draft is not None and self.draft.blue_picks
+        key = self.draft.blue_picks[self.choose_selected % len(self.draft.blue_picks)]
+        data = HEROES[key]
+        passive = PASSIVES.get(key, {"name": "", "desc": ""})
+        shade = pygame.Surface((CANVAS_W, CANVAS_H), pygame.SRCALPHA)
+        shade.fill((3, 9, 14, 242))
+        s.blit(shade, (0, 0))
+        panel = pygame.Rect(54, 20, 852, 680)
+        self._panel(s, panel, fill="#08141D", outline=LINE_BRIGHT, radius=24, width=2)
+        self._draw_text(s, "英雄档案", 36, GOLD_LIGHT, (CANVAS_W // 2, 48), True, "center")
+        role_text = f"{ROLE_LABEL.get(data['role'], data['role'])} · {data['role_detail']}"
+        self._draw_text(
+            s, f"{data['name']} · {data['title']}    {role_text}    生命 {int(data['max_hp'])} · 攻击 {int(data['attack_damage'])}",
+            22, GOLD_LIGHT, (CANVAS_W // 2, 88), True, "center",
+        )
+        self._draw_text(s, f"被动 · {passive['name']}：{passive['desc']}", 15, "#C9DCE8", (CANVAS_W // 2, 115), False, "center")
+        y = 142
+        for idx, skill in enumerate(data["skills"]):
+            block = pygame.Rect(72, y, 816, 132)
+            self._panel(s, block, fill="#0B1A24", outline=LINE_BRIGHT, radius=12, width=1)
+            self._draw_text(s, f"技能{'一二三'[idx]} · {skill['name']}", 24, TEXT, (block.x + 18, block.y + 10), True)
+            self._draw_text(s, f"冷却 {skill['cooldown']:g}s", 16, GOLD_LIGHT, (block.right - 18, block.y + 14), False, "topright")
+            summary = self._skill_summary(skill)
+            for li, row in enumerate(_wrap_text(summary, self.F(17), block.w - 36)[:2]):
+                self._draw_text(s, row, 17, "#BFD6E3", (block.x + 18, block.y + 46 + li * 22), False)
+            names = " / ".join(opt["name"] for opt in upgrade_options(key, idx, 2))
+            self._draw_text(s, f"第 3 次质变：{names}", 15, GOLD_LIGHT, (block.x + 18, block.y + 100), False)
+            y += 140
+        self._draw_text(s, "←／→ 查看其他候选英雄 · A／B／Y 返回选英雄", 18, GOLD_LIGHT, (CANVAS_W // 2, 604), True, "center")
+        self._draw_text(s, "此处显示基础技能数值；实际效果会随本局等级、装备与升级选项变化。", 14, MUTED, (CANVAS_W // 2, 636), False, "center")
 
     # ----------------------------------------------------------- game drawing
     def _draw_game(self) -> None:
