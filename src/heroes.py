@@ -71,6 +71,8 @@ UPGRADE_TIERS = (
     ),
 )
 
+GENERIC_UPGRADE_IDS = frozenset(opt["id"] for tier in UPGRADE_TIERS for opt in tier)
+
 # Signature-skill tier-3 transformations.  Every hero's third skill (破阵,
 # 缓时, ... 静场) gets two authored advances instead of the shared tier-3
 # template.  They use the same multiplier grammar as UPGRADE_TIERS plus optional
@@ -524,17 +526,131 @@ PASSIVES = {
     "che": {"name": "清音", "desc": "施放治疗或护盾时，同时解除范围内队友的减速。"},
 }
 
+# v0.9 first/second-skill tier-3 pass: one authored option per ordinary skill,
+# paired with the shared "极意·质变" option so every skill has a real choice.
+_GENERIC_TIER3 = UPGRADE_TIERS[2][1]
+SIGNATURE_UPGRADES.update({
+    ("pan", 0): (
+        {"id": "pan_anchor_note", "name": "定音", "desc": "震鼓伤害 +25%、范围 +12%，减速更强更久。",
+         "damage_mult": 1.25, "range_mult": 1.12, "duration_mult": 1.15,
+         "field_mults": {"slow": 1.30}, "cooldown_mult": 0.95},
+        _GENERIC_TIER3,
+    ),
+    ("pan", 1): (
+        {"id": "pan_guard_array", "name": "守阵", "desc": "护律范围与护盾 +20% 以上，持续更久。",
+         "range_mult": 1.20, "heal_mult": 1.25, "duration_mult": 1.20, "cooldown_mult": 0.92},
+        _GENERIC_TIER3,
+    ),
+    ("heng", 0): (
+        {"id": "heng_ring_swing", "name": "环摆", "desc": "摆锤更快、伤害 +25%、范围略大、减速更强。",
+         "damage_mult": 1.25, "range_mult": 1.12, "cooldown_mult": 0.85,
+         "field_mults": {"slow": 1.25}},
+        _GENERIC_TIER3,
+    ),
+    ("heng", 1): (
+        {"id": "heng_bind_swing", "name": "缚摆", "desc": "勾摆更远更痛，拉近更远并附加 1 秒减速。",
+         "damage_mult": 1.20, "range_mult": 1.10, "cooldown_mult": 0.95,
+         "field_mults": {"pull_first_hero": 1.25},
+         "set_fields": {"slow": 0.25, "slow_duration": 1.0}},
+        _GENERIC_TIER3,
+    ),
+    ("zheng", 0): (
+        {"id": "zheng_echo_string", "name": "回响爆弦", "desc": "振弦伤害 +30%、范围 +10%，命中减速 1 秒。",
+         "damage_mult": 1.30, "range_mult": 1.10, "cooldown_mult": 0.95,
+         "set_fields": {"slow": 0.25, "slow_duration": 1.0}},
+        _GENERIC_TIER3,
+    ),
+    ("zheng", 1): (
+        {"id": "zheng_lock_string", "name": "锁弦", "desc": "回弦伤害 +20%、范围 +15%，命中短暂定身 0.6 秒。",
+         "damage_mult": 1.20, "range_mult": 1.15, "cooldown_mult": 0.95,
+         "set_fields": {"root_duration": 0.6, "slow": 0.20, "slow_duration": 0.8}},
+        _GENERIC_TIER3,
+    ),
+    ("jing", 0): (
+        {"id": "jing_split_mirror", "name": "裂镜", "desc": "折光伤害 +25%、范围 +10%，冷却 −12%。",
+         "damage_mult": 1.25, "range_mult": 1.10, "cooldown_mult": 0.88},
+        _GENERIC_TIER3,
+    ),
+    ("jing", 1): (
+        {"id": "jing_lingering_mirror", "name": "驻镜", "desc": "镜界冷却 −25%，冲刺更远，镜像存留 +30%。",
+         "cooldown_mult": 0.75, "range_mult": 1.15, "duration_mult": 1.30},
+        _GENERIC_TIER3,
+    ),
+    ("ya", 0): (
+        {"id": "ya_three_feathers", "name": "群羽", "desc": "分羽追加第三次斩击，每击伤害 +20%。",
+         "damage_mult": 1.20, "range_mult": 1.15, "cooldown_mult": 0.95,
+         "set_fields": {"hits": 3, "hit_interval": 0.18}},
+        _GENERIC_TIER3,
+    ),
+    ("ya", 1): (
+        {"id": "ya_return_feather", "name": "回羽", "desc": "潜影冷却 −22%，瞬步更远，加速更久。",
+         "cooldown_mult": 0.78, "range_mult": 1.15, "duration_mult": 1.25},
+        _GENERIC_TIER3,
+    ),
+    ("lan", 0): (
+        {"id": "lan_returning_hole", "name": "回旋孔", "desc": "穿音伤害 +20%、范围 +12%，命中减速 1 秒。",
+         "damage_mult": 1.20, "range_mult": 1.12, "cooldown_mult": 0.90,
+         "set_fields": {"slow": 0.20, "slow_duration": 1.0}},
+        _GENERIC_TIER3,
+    ),
+    ("lan", 1): (
+        {"id": "lan_wind_eye", "name": "风眼", "desc": "踏风冷却 −25%，冲刺更远，加速更强更久。",
+         "cooldown_mult": 0.75, "range_mult": 1.15, "duration_mult": 1.25,
+         "field_mults": {"speed_buff_pct": 1.20}},
+        _GENERIC_TIER3,
+    ),
+    ("zhuo", 0): (
+        {"id": "zhuo_chain_bell", "name": "连环铃", "desc": "掷铃伤害 +15%、范围 +15%，灼烧区更久更强。",
+         "damage_mult": 1.15, "range_mult": 1.15, "duration_mult": 1.20, "cooldown_mult": 0.95,
+         "field_mults": {"zone_damage": 1.25}},
+        _GENERIC_TIER3,
+    ),
+    ("zhuo", 1): (
+        {"id": "zhuo_after_burn", "name": "余引", "desc": "火引伤害 +20%、范围 +10%，减速更强更久。",
+         "damage_mult": 1.20, "range_mult": 1.10, "duration_mult": 1.25,
+         "cooldown_mult": 0.95, "field_mults": {"slow": 1.40}},
+        _GENERIC_TIER3,
+    ),
+    ("cen", 0): (
+        {"id": "cen_pierce_star", "name": "穿星", "desc": "贯弦伤害 +25%、范围 +15%，冷却 −8%。",
+         "damage_mult": 1.25, "range_mult": 1.15, "cooldown_mult": 0.92},
+        _GENERIC_TIER3,
+    ),
+    ("cen", 1): (
+        {"id": "cen_trap_array", "name": "阱阵", "desc": "弦阱范围 +20%，触发伤害与定身更强，冷却 −10%。",
+         "range_mult": 1.20, "cooldown_mult": 0.90,
+         "field_mults": {"zone_trigger_damage": 1.25, "zone_trigger_root": 1.25}},
+        _GENERIC_TIER3,
+    ),
+    ("luo", 0): (
+        {"id": "luo_long_score", "name": "长谱", "desc": "铺谱范围 +20%、持续 +20%，伤害更高，冷却 −10%。",
+         "range_mult": 1.20, "duration_mult": 1.20, "cooldown_mult": 0.90,
+         "field_mults": {"zone_damage": 1.25}},
+        _GENERIC_TIER3,
+    ),
+    ("luo", 1): (
+        {"id": "luo_tangled_web", "name": "缠网", "desc": "织网范围 +15%，定身更久，冷却 −10%。",
+         "range_mult": 1.15, "duration_mult": 1.30, "cooldown_mult": 0.90},
+        _GENERIC_TIER3,
+    ),
+    ("che", 0): (
+        {"id": "che_bell_array", "name": "铃阵", "desc": "清铃范围 +25%，伤害与自疗提升，冷却略短。",
+         "range_mult": 1.25, "damage_mult": 1.15, "heal_mult": 1.20, "cooldown_mult": 0.95},
+        _GENERIC_TIER3,
+    ),
+    ("che", 1): (
+        {"id": "che_long_note", "name": "长音", "desc": "续音范围 +15%，治疗与护盾 +25%，持续更久。",
+         "range_mult": 1.15, "heal_mult": 1.25, "duration_mult": 1.20, "cooldown_mult": 0.95},
+        _GENERIC_TIER3,
+    ),
+})
+
 DEFAULT_SKILL_KEYS = tuple(_DAMAGE_FIELDS) + tuple(_HEAL_FIELDS) + tuple(_RANGE_FIELDS) + tuple(_DURATION_FIELDS)
 
 
 def upgrade_options(hero_key: str | None, skill_idx: int | None, rank: int) -> tuple[dict, dict]:
     """Return the two options for a skill's next upgrade (rank 0..2)."""
-    if (
-        rank == 2
-        and hero_key is not None
-        and skill_idx is not None
-        and SIGNATURE_SKILL_IDX.get(hero_key) == skill_idx
-    ):
+    if rank == 2 and hero_key is not None and skill_idx is not None and (hero_key, skill_idx) in SIGNATURE_UPGRADES:
         return SIGNATURE_UPGRADES[(hero_key, skill_idx)]
     return UPGRADE_TIERS[rank]
 

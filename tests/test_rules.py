@@ -34,6 +34,7 @@ from src.heroes import (
     HERO_ORDER,
     HEROES,
     PASSIVES,
+    GENERIC_UPGRADE_IDS,
     SIGNATURE_SKILL_IDX,
     SIGNATURE_UPGRADES,
     UPGRADE_TIERS,
@@ -119,18 +120,20 @@ class HeroDataTests(unittest.TestCase):
         junglers = {k for k, h in HEROES.items() if h["jungle"]}
         self.assertEqual(junglers, {"heng", "zheng", "jing", "ya", "lan", "cen"})
 
-    def test_every_hero_has_two_signature_tier_three_options(self):
+    def test_every_skill_has_a_hero_specific_tier_three_option(self):
         self.assertEqual(set(SIGNATURE_SKILL_IDX), set(HEROES))
         for key in HERO_ORDER:
-            idx = SIGNATURE_SKILL_IDX[key]
-            sig = upgrade_options(key, idx, 2)
-            self.assertEqual(len(sig), 2, key)
-            self.assertEqual(sig, SIGNATURE_UPGRADES[(key, idx)])
-            self.assertNotEqual(sig[0]["name"], UPGRADE_TIERS[2][0]["name"])
-            self.assertNotIn(sig[0]["name"], ("散华·质变", "极意·质变"))
-            # The other two skills still use the shared tier-3 template.
-            other = (idx + 1) % 3
-            self.assertEqual(upgrade_options(key, other, 2), UPGRADE_TIERS[2])
+            for idx in range(3):
+                opts = upgrade_options(key, idx, 2)
+                self.assertEqual(len(opts), 2, (key, idx))
+                self.assertEqual(opts, SIGNATURE_UPGRADES[(key, idx)])
+                unique = [o for o in opts if o["id"] not in GENERIC_UPGRADE_IDS]
+                if idx == SIGNATURE_SKILL_IDX[key]:
+                    self.assertEqual(len(unique), 2, (key, idx))
+                else:
+                    self.assertEqual(len(unique), 1, (key, idx))
+                    self.assertIn(opts[1]["id"], GENERIC_UPGRADE_IDS)
+                self.assertTrue(all(o["name"] and o["desc"] for o in unique))
 
     def test_signature_options_change_their_skill_fields(self):
         base = effective_skill("pan", 2, [0, 0, 0], [[], [], []])
@@ -151,6 +154,23 @@ class HeroDataTests(unittest.TestCase):
         self.assertEqual(names, ["破军", "游阵"])
         self.assertTrue(all(o["transforms"] for o in g.available_upgrades(h) if o["skill_idx"] == 2))
         self.assertTrue(all(o["signature"] for o in g.available_upgrades(h) if o["skill_idx"] == 2))
+
+    def test_first_skill_has_one_exclusive_and_one_shared_tier_three(self):
+        g = new_game(human_slot=0)
+        h = g.human
+        h.skill_ranks[0] = 2
+        h.upgrade_points = 1
+        opts = [o for o in g.available_upgrades(h) if o["skill_idx"] == 0]
+        self.assertEqual([o["name"] for o in opts], ["定音", "极意·质变"])
+        self.assertEqual([bool(o["signature"]) for o in opts], [True, False])
+
+    def test_authored_tier_three_can_change_behavior_fields(self):
+        base = effective_skill("ya", 0, [0, 0, 0], [[], [], []])
+        evolved = effective_skill("ya", 0, [3, 0, 0], [[0, 0, 0], [], []])
+        self.assertEqual(base["hits"], 2)
+        self.assertEqual(evolved["hits"], 3)
+        root = effective_skill("zheng", 1, [0, 3, 0], [[], [0, 0, 0], []])
+        self.assertGreater(root["root_duration"], 0.0)
 
 
 class GeometryTests(unittest.TestCase):

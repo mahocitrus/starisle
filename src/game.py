@@ -37,7 +37,7 @@ from .geometry import (
     quantize8,
     seg_distance,
 )
-from .heroes import HEROES, HERO_ORDER, SIGNATURE_SKILL_IDX, effective_skill, upgrade_options
+from .heroes import GENERIC_UPGRADE_IDS, HEROES, HERO_ORDER, effective_skill, upgrade_options
 
 MATCH_DURATION = 900.0
 FIRST_WAVE = 5.0
@@ -901,7 +901,7 @@ class Game:
                     "name": opt["name"],
                     "desc": opt["desc"],
                     "transforms": tier == 2,
-                    "signature": tier == 2 and SIGNATURE_SKILL_IDX.get(hero.key) == idx,
+                    "signature": tier == 2 and opt.get("id") not in GENERIC_UPGRADE_IDS,
                 })
         return options
 
