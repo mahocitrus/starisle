@@ -559,7 +559,7 @@ fn main() {
     #[cfg(target_os = "emscripten")]
     let (init_w, init_h) = browser_framebuffer();
     #[cfg(not(target_os = "emscripten"))]
-    let (init_w, init_h) = (960, 720);
+    let (init_w, init_h) = (640, 480);
 
     #[cfg(target_os = "emscripten")]
     let (mut rl, thread) = raylib::init()
