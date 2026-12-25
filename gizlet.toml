@@ -1,6 +1,6 @@
 id = "io.gizlet.xianting"
 name = "弦庭"
-version = "0.24.0"
+version = "0.25.0"
 category = "game"
 description = "面向低性能掌机的原生 3v3 MOBA：纯十字键+ABXY零瞄准走位博弈、最大生命值仇恨与2×2×2技能质变。"
 subcategories = ["action", "strategy"]

@@ -230,4 +230,50 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn skills_always_auto_lock_and_fallback_to_cores_never_facing() {
+        let mut w = SimWorld::new(
+            [HeroId::Xiao, HeroId::Cen, HeroId::Pan],
+            [HeroId::Jin, HeroId::Lan, HeroId::Mo],
+            101,
+        );
+        // Unlock Xiao S1 and Cen S3 (with 2R backstep)
+        w.heroes[0].add_xp(500.0);
+        assert!(w.heroes[0].apply_upgrade(0, UpgradeChoice::Left));
+        w.heroes[1].add_xp(1000.0);
+        assert!(w.heroes[1].apply_upgrade(2, UpgradeChoice::Left));
+        assert!(w.heroes[1].apply_upgrade(2, UpgradeChoice::Right));
+
+        // 1. Enemy in range of Xiao S1 while Xiao is facing completely backwards (-1, 0):
+        // Hook MUST lock onto the enemy hero at (2100, 1000), ignoring facing!
+        w.heroes[0].pos = Vec2::new(2100.0, 1260.0);
+        w.heroes[0].facing = Vec2::new(-1.0, 0.0);
+        w.heroes[3].pos = Vec2::new(2100.0, 1000.0);
+        w.heroes[4].pos = Vec2::new(3800.0, 1260.0);
+        w.heroes[5].pos = Vec2::new(3800.0, 1260.0);
+        crate::skills::cast_hero_skill(&mut w, 0, 0);
+        let hook = w.projectiles.last().expect("Xiao hook projectile spawned");
+        assert!(hook.dir.y < -0.95, "Hook must auto-lock onto enemy above, got {:?}", hook.dir);
+
+        // 2. No enemy in range of Xiao S1 while Xiao is facing straight up (0, -1):
+        // Hook MUST aim toward enemy (Red) core, NOT facing!
+        w.projectiles.clear();
+        w.heroes[0].skill_charges[0] = 1;
+        w.heroes[0].facing = Vec2::new(0.0, -1.0);
+        w.heroes[3].pos = Vec2::new(3800.0, 1260.0);
+        crate::skills::cast_hero_skill(&mut w, 0, 0);
+        let hook2 = w.projectiles.last().expect("Xiao fallback hook spawned");
+        let to_red_core = w.map.core_pos(Team::Red).sub(w.heroes[0].pos).normalize_or(Vec2::new(1.0, 0.0));
+        assert!(hook2.dir.dot(to_red_core) > 0.99, "Fallback must aim at enemy core, got {:?}", hook2.dir);
+
+        // 3. No enemy in range of Cen S3 (2R retreat backstep) while facing straight down (0, 1):
+        // Arrow aims at Red core, retreat dash goes toward Blue (allied) core!
+        w.heroes[1].pos = Vec2::new(2100.0, 1260.0);
+        w.heroes[1].facing = Vec2::new(0.0, 1.0);
+        crate::skills::cast_hero_skill(&mut w, 1, 2);
+        let dash = w.heroes[1].dash.as_ref().expect("Cen S3 2R backstep dash spawned");
+        let to_blue_core = w.map.core_pos(Team::Blue).sub(w.heroes[1].pos).normalize_or(Vec2::new(-1.0, 0.0));
+        assert!(dash.dir.dot(to_blue_core) > 0.99, "Retreat dash fallback must aim at allied core, got {:?}", dash.dir);
+    }
 }

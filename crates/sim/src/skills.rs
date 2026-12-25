@@ -23,16 +23,61 @@ fn consume_charge(w: &mut SimWorld, i: usize, slot: usize) -> bool {
     true
 }
 
+fn dir_to_enemy_core(w: &SimWorld, i: usize) -> Vec2 {
+    let h = &w.heroes[i];
+    let default_dir = match h.team {
+        crate::map::Team::Blue => Vec2::new(1.0, 0.0),
+        crate::map::Team::Red => Vec2::new(-1.0, 0.0),
+    };
+    w.map.core_pos(h.team.enemy()).sub(h.pos).normalize_or(default_dir)
+}
+
+fn dir_to_allied_core(w: &SimWorld, i: usize) -> Vec2 {
+    let h = &w.heroes[i];
+    let default_dir = match h.team {
+        crate::map::Team::Blue => Vec2::new(-1.0, 0.0),
+        crate::map::Team::Red => Vec2::new(1.0, 0.0),
+    };
+    w.map.core_pos(h.team).sub(h.pos).normalize_or(default_dir)
+}
+
+/// Auto-aim direction for offensive/damage/engage-dash skills:
+/// 1. Locks onto the best enemy target in range (heroes > non-heroes, max_hp > dist > low hp).
+/// 2. If no target is in range, aims toward the enemy core (never falls back to facing).
 fn aim_dir(w: &SimWorld, i: usize, range: f32) -> Vec2 {
     let h = &w.heroes[i];
-    if h.facing.len_sq() > 1e-4 {
-        return h.facing.normalize_or(Vec2::new(1.0, 0.0));
-    }
     let cands = w.enemy_candidates(h.team);
     if let Some(t) = select_best_target(h.pos, range, &cands) {
-        return t.pos.sub(h.pos).normalize_or(Vec2::new(1.0, 0.0));
+        return t.pos.sub(h.pos).normalize_or(dir_to_enemy_core(w, i));
     }
-    Vec2::new(1.0, 0.0)
+    dir_to_enemy_core(w, i)
+}
+
+/// Auto-aim direction for hero-only skillshots (e.g. Xiao S1 3R):
+/// Locks onto the best enemy hero in range; otherwise aims toward the enemy core.
+fn aim_hero_dir(w: &SimWorld, i: usize, range: f32) -> Vec2 {
+    let h = &w.heroes[i];
+    let cands: Vec<_> = w
+        .enemy_candidates(h.team)
+        .into_iter()
+        .filter(|c| c.is_hero)
+        .collect();
+    if let Some(t) = select_best_target(h.pos, range, &cands) {
+        return t.pos.sub(h.pos).normalize_or(dir_to_enemy_core(w, i));
+    }
+    dir_to_enemy_core(w, i)
+}
+
+/// Auto-aim direction for retreat/disengage dashes:
+/// 1. If an enemy target is in range, dashes directly away from the locked target.
+/// 2. If no target is in range, dashes toward the allied core (never falls back to facing).
+fn aim_retreat_dir(w: &SimWorld, i: usize, range: f32) -> Vec2 {
+    let h = &w.heroes[i];
+    let cands = w.enemy_candidates(h.team);
+    if let Some(t) = select_best_target(h.pos, range, &cands) {
+        return h.pos.sub(t.pos).normalize_or(dir_to_allied_core(w, i));
+    }
+    dir_to_allied_core(w, i)
 }
 
 fn aim_point(w: &SimWorld, i: usize, range: f32) -> Vec2 {
@@ -41,7 +86,7 @@ fn aim_point(w: &SimWorld, i: usize, range: f32) -> Vec2 {
     if let Some(t) = select_best_target(h.pos, range, &cands) {
         return t.pos;
     }
-    let dir = aim_dir(w, i, range);
+    let dir = dir_to_enemy_core(w, i);
     h.pos.add(dir.scale(range * 0.78))
 }
 
@@ -339,7 +384,7 @@ fn cast_jing_s3(w: &mut SimWorld, i: usize, up: SkillUpgradeState) {
     let is_return = w.heroes[i].return_dash_ticks > 0;
     let dir = if is_return {
         w.heroes[i].return_dash_ticks = 0;
-        w.heroes[i].return_dash_origin.sub(w.heroes[i].pos).normalize_or(aim_dir(w, i, range))
+        w.heroes[i].return_dash_origin.sub(w.heroes[i].pos).normalize_or(dir_to_allied_core(w, i))
     } else {
         if !consume_charge(w, i, 2) { return; }
         if up.has_t3(UpgradeChoice::Left) {
@@ -457,8 +502,9 @@ fn cast_cen_s3(w: &mut SimWorld, i: usize, up: SkillUpgradeState) {
     w.projectiles.push(p);
 
     if up.has_t2(UpgradeChoice::Right) {
+        let retreat_dir = aim_retreat_dir(w, i, range);
         w.heroes[i].dash = Some(DashState {
-            dir: dir.scale(-1.0),
+            dir: retreat_dir,
             speed: 720.0,
             remaining_ticks: 16,
             hit_radius: 0.0,
@@ -767,7 +813,11 @@ fn cast_xiao_s1(w: &mut SimWorld, i: usize, up: SkillUpgradeState) {
     let pos = w.heroes[i].pos;
     let team = w.heroes[i].team;
     let range = effective_skill_range(HeroId::Xiao, 0, &up);
-    let dir = aim_dir(w, i, range);
+    let dir = if up.has_t3(UpgradeChoice::Right) {
+        aim_hero_dir(w, i, range)
+    } else {
+        aim_dir(w, i, range)
+    };
     let speed = if up.has_t2(UpgradeChoice::Left) { 945.0 } else { 700.0 };
     let dmg = 105.0 * w.heroes[i].stats.skill_dmg_mult;
 
