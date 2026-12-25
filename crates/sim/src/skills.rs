@@ -4,7 +4,7 @@ use crate::map::WallRect;
 use crate::math::Vec2;
 use crate::targeting::{select_best_target, TargetId};
 use crate::world::{
-    DashState, MirrorAnchor, Projectile, SimWorld, Summon, SummonKind, Telegraph, TelegraphShape,
+    DashState, MirrorAnchor, Projectile, SimWorld, StatModKind, Summon, SummonKind, Telegraph, TelegraphShape,
     TempWall, Tether, VisualEvent, Zone, ZoneKind, ZoneTemplate, TICK_RATE,
 };
 
@@ -240,10 +240,8 @@ fn cast_pan_s2(w: &mut SimWorld, i: usize, up: SkillUpgradeState) {
         if w.heroes[hi].alive && w.heroes[hi].team == team && w.heroes[hi].pos.dist(pos) <= 220.0 {
             w.heroes[hi].grant_shield(shield_amt, dur);
             if warbeat {
-                w.heroes[hi].speed_boost_ticks = w.heroes[hi].speed_boost_ticks.max(dur);
-                w.heroes[hi].speed_boost_factor = w.heroes[hi].speed_boost_factor.max(1.20);
-                w.heroes[hi].as_boost_ticks = w.heroes[hi].as_boost_ticks.max(dur);
-                w.heroes[hi].as_boost_factor = w.heroes[hi].as_boost_factor.max(1.20);
+                w.heroes[hi].apply_stat_mod(3000 + i as u32, StatModKind::MoveSpeedPct, 0.20, dur);
+                w.heroes[hi].apply_stat_mod(3000 + i as u32, StatModKind::AttackSpeedPct, 0.20, dur);
             }
         }
     }
@@ -459,8 +457,7 @@ fn cast_cen_s2(w: &mut SimWorld, i: usize, up: SkillUpgradeState) {
     let team = w.heroes[i].team;
     let throw = up.has_t2(UpgradeChoice::Right);
     let trap_pos = if throw {
-        w.heroes[i].speed_boost_ticks = w.heroes[i].speed_boost_ticks.max(120);
-        w.heroes[i].speed_boost_factor = w.heroes[i].speed_boost_factor.max(1.35);
+        w.heroes[i].apply_stat_mod(3100 + i as u32, StatModKind::MoveSpeedPct, 0.35, 120);
         let dir = aim_dir(w, i, 180.0);
         w.resolve_entity_pos(pos.add(dir.scale(160.0)), 20.0, team).0
     } else {
@@ -593,8 +590,7 @@ fn cast_jin_s2(w: &mut SimWorld, i: usize, up: SkillUpgradeState) {
     h.furnace_thorns = up.has_t3(UpgradeChoice::Left);
     h.furnace_detonate = up.has_t3(UpgradeChoice::Right);
     if up.has_t2(UpgradeChoice::Left) {
-        h.damage_reduction = h.damage_reduction.max(0.25);
-        h.damage_reduction_ticks = h.damage_reduction_ticks.max(270);
+        h.apply_stat_mod(3200 + i as u32, StatModKind::DamageReductionPct, 0.25, 270);
     }
 }
 
@@ -678,13 +674,11 @@ fn cast_lan_s2(w: &mut SimWorld, i: usize, up: SkillUpgradeState) {
     for hi in 0..6 {
         if w.heroes[hi].alive && w.heroes[hi].team == team && w.heroes[hi].pos.dist(pos) <= radius {
             if inspire {
-                w.heroes[hi].speed_boost_ticks = w.heroes[hi].speed_boost_ticks.max(210);
-                w.heroes[hi].speed_boost_factor = w.heroes[hi].speed_boost_factor.max(1.22);
-                w.heroes[hi].as_boost_ticks = w.heroes[hi].as_boost_ticks.max(210);
-                w.heroes[hi].as_boost_factor = w.heroes[hi].as_boost_factor.max(1.22);
+                w.heroes[hi].apply_stat_mod(3300 + i as u32, StatModKind::MoveSpeedPct, 0.22, 210);
+                w.heroes[hi].apply_stat_mod(3300 + i as u32, StatModKind::AttackSpeedPct, 0.22, 210);
             }
             if cleanse {
-                w.heroes[hi].slow_ticks = 0;
+                w.heroes[hi].cleanse_slows();
                 w.heroes[hi].root_ticks = 0;
                 w.heroes[hi].knockup_ticks = 0;
                 w.heroes[hi].cc_immune_ticks = w.heroes[hi].cc_immune_ticks.max(72);
@@ -893,12 +887,10 @@ fn cast_xiao_s3(w: &mut SimWorld, i: usize, up: SkillUpgradeState) {
     if !consume_charge(w, i, 2) { return; }
 
     if up.has_t2(UpgradeChoice::Left) {
-        w.heroes[i].speed_boost_ticks = w.heroes[i].speed_boost_ticks.max(180);
-        w.heroes[i].speed_boost_factor = w.heroes[i].speed_boost_factor.max(1.20);
+        w.heroes[i].apply_stat_mod(3400 + i as u32, StatModKind::MoveSpeedPct, 0.20, 180);
     }
     if up.has_t2(UpgradeChoice::Right) {
-        w.heroes[i].damage_reduction = w.heroes[i].damage_reduction.max(0.30);
-        w.heroes[i].damage_reduction_ticks = w.heroes[i].damage_reduction_ticks.max(180);
+        w.heroes[i].apply_stat_mod(3400 + i as u32, StatModKind::DamageReductionPct, 0.30, 180);
     }
 
     let break_range = range + 60.0;
@@ -962,8 +954,7 @@ fn cast_li_s2(w: &mut SimWorld, i: usize, up: SkillUpgradeState) {
     for hi in 0..6 {
         if w.heroes[hi].alive && w.heroes[hi].team != team && w.heroes[hi].pos.dist(pos) <= 175.0 {
             if !w.heroes[hi].is_cc_immune() {
-                w.heroes[hi].slow_ticks = w.heroes[hi].slow_ticks.max(120);
-                w.heroes[hi].slow_factor = w.heroes[hi].slow_factor.min(0.75);
+                w.heroes[hi].apply_stat_mod(3500 + i as u32, StatModKind::MoveSpeedPct, -0.25, 120);
             }
         }
     }
@@ -1223,8 +1214,7 @@ fn cast_kui_s3(w: &mut SimWorld, i: usize, up: SkillUpgradeState) {
     let team = w.heroes[i].team;
     w.heroes[i].overdrive_ticks = 300; // 5s
     w.heroes[i].overdrive_recast_detonate = up.has_t3(UpgradeChoice::Right);
-    w.heroes[i].speed_boost_ticks = w.heroes[i].speed_boost_ticks.max(300);
-    w.heroes[i].speed_boost_factor = w.heroes[i].speed_boost_factor.max(1.20);
+    w.heroes[i].apply_stat_mod(3600 + i as u32, StatModKind::MoveSpeedPct, 0.20, 300);
 
     if up.has_t2(UpgradeChoice::Right) {
         w.heroes[i].grant_shield(220.0, 300);

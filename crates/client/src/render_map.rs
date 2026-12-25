@@ -7,7 +7,7 @@ fn to_v2(v: Vec2) -> Vector2 {
     Vector2::new(v.x, v.y)
 }
 
-/// Draws the entire 2.5D 4200x2520 twin-lane arena inspired by Ancient Stars / Kingdom Rush:
+/// Draws the entire 2.5D 5600x3360 twin-lane arena inspired by Ancient Stars / Kingdom Rush:
 /// cliff drop-offs + waterfalls, sunlit emerald meadow, arched cobblestone twin lanes,
 /// carved stone team sanctuaries, oval central jungle, 6 camp clearings, ornate Boss altar,
 /// 3D rock walls, and swaying decorative grass tufts.
@@ -72,14 +72,14 @@ pub fn draw_map_terrain<T: RaylibDraw>(
         m.draw_triangle(center, b, a, grass_base);
     }
 
-    // Subtle sunlit meadow tone patches for hand-painted depth (scaled to 4200x2520).
+    // Subtle sunlit meadow tone patches for hand-painted depth (scaled to 5600x3360).
     let meadow_patches = [
-        (910.0, 815.0, 180.0, Color::new(124, 182, 52, 110)),
-        (910.0, 1705.0, 180.0, Color::new(124, 182, 52, 110)),
-        (3290.0, 815.0, 180.0, Color::new(124, 182, 52, 110)),
-        (3290.0, 1705.0, 180.0, Color::new(124, 182, 52, 110)),
-        (2100.0, 390.0, 170.0, Color::new(128, 186, 56, 90)),
-        (2100.0, 2130.0, 170.0, Color::new(128, 186, 56, 90)),
+        (1213.0, 1087.0, 240.0, Color::new(124, 182, 52, 110)),
+        (1213.0, 2273.0, 240.0, Color::new(124, 182, 52, 110)),
+        (4387.0, 1087.0, 240.0, Color::new(124, 182, 52, 110)),
+        (4387.0, 2273.0, 240.0, Color::new(124, 182, 52, 110)),
+        (2800.0, 520.0, 226.0, Color::new(128, 186, 56, 90)),
+        (2800.0, 2840.0, 226.0, Color::new(128, 186, 56, 90)),
     ];
     for (px, py, rad, col) in meadow_patches {
         if px + rad >= min_x && px - rad <= max_x && py + rad >= min_y && py - rad <= max_y {
@@ -87,12 +87,12 @@ pub fn draw_map_terrain<T: RaylibDraw>(
         }
     }
 
-    // 4. Oval Central Jungle floor (richer mossy forest green, scaled 1.75x).
+    // 4. Oval Central Jungle floor (richer mossy forest green, scaled to 5600x3360).
     let cx = map.width * 0.5;
     let cy = map.height * 0.5;
-    m.draw_ellipse(cx as i32, cy as i32, 815.0, 605.0, Color::new(66, 112, 42, 255));
-    m.draw_ellipse(cx as i32, cy as i32, 770.0, 565.0, Color::new(76, 126, 48, 255));
-    m.draw_ellipse_lines(cx as i32, cy as i32, 815.0, 605.0, Color::new(48, 84, 30, 190));
+    m.draw_ellipse(cx as i32, cy as i32, 1086.0, 806.0, Color::new(66, 112, 42, 255));
+    m.draw_ellipse(cx as i32, cy as i32, 1026.0, 753.0, Color::new(76, 126, 48, 255));
+    m.draw_ellipse_lines(cx as i32, cy as i32, 1086.0, 806.0, Color::new(48, 84, 30, 190));
 
     // 4 wide jungle-to-lane dirt connectors linking Top/Bottom lanes into the central jungle.
     let corridor_col = Color::new(146, 134, 94, 165);
@@ -182,7 +182,7 @@ fn draw_cliff_skirt<T: RaylibDraw>(m: &mut T, poly: &[Vec2; 8], time: f32) {
     // Animated waterfalls spilling off the bottom cliff face (y = 2320)
     let foam_shift = (time * 62.0) % 28.0;
     let wy = poly[5].y;
-    for &wx in &[1470.0, 2100.0, 2730.0] {
+    for &wx in &[1960.0, 2800.0, 3640.0] {
         m.draw_rectangle((wx - 28.0) as i32, wy as i32, 56, (drop + 16.0) as i32, Color::new(66, 178, 224, 220));
         m.draw_rectangle((wx - 15.0) as i32, wy as i32, 30, (drop + 16.0) as i32, Color::new(132, 220, 248, 210));
         for s in 0..3 {
@@ -391,7 +391,7 @@ fn draw_rock_walls<T: RaylibDraw>(
     }
 }
 
-/// Swaying decorative grass tufts along rock walls and outer borders (scaled to 4200x2520).
+/// Swaying decorative grass tufts along rock walls and outer borders (scaled to 5600x3360).
 fn draw_decorative_foliage<T: RaylibDraw>(
     m: &mut T,
     map: &MapLayout,
@@ -402,14 +402,14 @@ fn draw_decorative_foliage<T: RaylibDraw>(
     max_y: f32,
 ) {
     let tufts: [(f32, f32); 26] = [
-        (1715.0, 534.0), (1960.0, 532.0), (2240.0, 532.0), (2476.0, 534.0),
-        (1715.0, 1981.0), (1960.0, 1983.0), (2240.0, 1983.0), (2476.0, 1981.0),
-        (1208.0, 228.0), (1680.0, 224.0), (2100.0, 220.0), (2520.0, 224.0), (2992.0, 228.0),
-        (1208.0, 2292.0), (1680.0, 2296.0), (2100.0, 2300.0), (2520.0, 2296.0), (2992.0, 2292.0),
-        (936.0, 1088.0), (3264.0, 1088.0),
-        (936.0, 1432.0), (3264.0, 1432.0),
-        (1146.0, 928.0), (3054.0, 928.0),
-        (1146.0, 1592.0), (3054.0, 1592.0),
+        (2287.0, 712.0), (2613.0, 709.0), (2987.0, 709.0), (3301.0, 712.0),
+        (2287.0, 2641.0), (2613.0, 2644.0), (2987.0, 2644.0), (3301.0, 2641.0),
+        (1611.0, 304.0), (2240.0, 299.0), (2800.0, 293.0), (3360.0, 299.0), (3989.0, 304.0),
+        (1611.0, 3056.0), (2240.0, 3061.0), (2800.0, 3067.0), (3360.0, 3061.0), (3989.0, 3056.0),
+        (1248.0, 1451.0), (4352.0, 1451.0),
+        (1248.0, 1909.0), (4352.0, 1909.0),
+        (1528.0, 1237.0), (4072.0, 1237.0),
+        (1528.0, 2123.0), (4072.0, 2123.0),
     ];
 
     let _ = map;

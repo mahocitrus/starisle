@@ -5,7 +5,7 @@ use crate::math::Vec2;
 use crate::targeting::select_best_target;
 use crate::world::{SimWorld, TelegraphShape, TowerKind};
 
-/// v2 Tactical Bot AI for 4200x2520 twin-tower arena, 6 jungle camps, and 10 heroes.
+/// v2.1 Tactical Bot AI for 5600x3360 twin-tower arena, 6 jungle camps, and 10 heroes.
 pub fn decide_bot_command(world: &SimWorld, hero_index: usize) -> HeroCommand {
     let h = &world.heroes[hero_index];
     if !h.alive || world.tick < 120 {
@@ -170,10 +170,10 @@ fn next_nav_waypoint(
     _team: Team,
     lane: Lane,
 ) -> Vec2 {
-    let in_blue_base = pos.x < 910.0 && pos.y > 855.0 && pos.y < map.height - 855.0;
-    let in_red_base = pos.x > map.width - 910.0 && pos.y > 855.0 && pos.y < map.height - 855.0;
+    let in_blue_base = pos.x < 1213.0 && pos.y > 1140.0 && pos.y < map.height - 1140.0;
+    let in_red_base = pos.x > map.width - 1213.0 && pos.y > 1140.0 && pos.y < map.height - 1140.0;
 
-    if in_blue_base && goal.x > 1080.0 {
+    if in_blue_base && goal.x > 1440.0 {
         let exit_lane = if goal.y < map.height * 0.5 {
             Lane::Top
         } else if goal.y > map.height * 0.5 {
@@ -183,7 +183,7 @@ fn next_nav_waypoint(
         };
         return map.gate_tower_pos(Team::Blue, exit_lane);
     }
-    if in_red_base && goal.x < map.width - 1080.0 {
+    if in_red_base && goal.x < map.width - 1440.0 {
         let exit_lane = if goal.y < map.height * 0.5 {
             Lane::Top
         } else if goal.y > map.height * 0.5 {
@@ -194,25 +194,25 @@ fn next_nav_waypoint(
         return map.gate_tower_pos(Team::Red, exit_lane);
     }
 
-    let goal_in_blue_base = goal.x < 780.0 && (goal.y - map.height * 0.5).abs() < 340.0;
-    let goal_in_red_base = goal.x > map.width - 780.0 && (goal.y - map.height * 0.5).abs() < 340.0;
-    if goal_in_blue_base && pos.x > 1080.0 && pos.y > 780.0 && pos.y < map.height - 780.0 {
+    let goal_in_blue_base = goal.x < 1040.0 && (goal.y - map.height * 0.5).abs() < 453.0;
+    let goal_in_red_base = goal.x > map.width - 1040.0 && (goal.y - map.height * 0.5).abs() < 453.0;
+    if goal_in_blue_base && pos.x > 1440.0 && pos.y > 1040.0 && pos.y < map.height - 1040.0 {
         let exit_lane = if pos.y < map.height * 0.5 { Lane::Top } else { Lane::Bottom };
         return map.gate_tower_pos(Team::Blue, exit_lane);
     }
-    if goal_in_red_base && pos.x < map.width - 1080.0 && pos.y > 780.0 && pos.y < map.height - 780.0 {
+    if goal_in_red_base && pos.x < map.width - 1440.0 && pos.y > 1040.0 && pos.y < map.height - 1040.0 {
         let exit_lane = if pos.y < map.height * 0.5 { Lane::Top } else { Lane::Bottom };
         return map.gate_tower_pos(Team::Red, exit_lane);
     }
 
     // Cross between lane and central jungle through the 4 wide corridors (x ~= 1495 or x ~= 2705).
-    let in_top_lane = pos.y < 570.0;
-    let in_bot_lane = pos.y > map.height - 570.0;
+    let in_top_lane = pos.y < 760.0;
+    let in_bot_lane = pos.y > map.height - 760.0;
     let goal_in_jungle =
-        goal.y > 700.0 && goal.y < map.height - 700.0 && goal.x > 1300.0 && goal.x < map.width - 1300.0;
-    if (in_top_lane || in_bot_lane) && goal_in_jungle && pos.x > 1620.0 && pos.x < map.width - 1620.0 {
-        let door_x = if pos.x < map.width * 0.5 { 1495.0 } else { map.width - 1495.0 };
-        let door_y = if in_top_lane { 595.0 } else { map.height - 595.0 };
+        goal.y > 933.0 && goal.y < map.height - 933.0 && goal.x > 1733.0 && goal.x < map.width - 1733.0;
+    if (in_top_lane || in_bot_lane) && goal_in_jungle && pos.x > 2160.0 && pos.x < map.width - 2160.0 {
+        let door_x = if pos.x < map.width * 0.5 { 1993.0 } else { map.width - 1993.0 };
+        let door_y = if in_top_lane { 793.0 } else { map.height - 793.0 };
         return Vec2::new(door_x, door_y);
     }
 

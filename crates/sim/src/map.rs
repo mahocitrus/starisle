@@ -1,7 +1,7 @@
 use crate::math::Vec2;
 
-pub const WORLD_W: f32 = 4200.0;
-pub const WORLD_H: f32 = 2520.0;
+pub const WORLD_W: f32 = 5600.0;
+pub const WORLD_H: f32 = 3360.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Team {
@@ -105,7 +105,7 @@ impl WallRect {
     }
 }
 
-/// v2 4200x2520 twin-lane octagonal arena with 180-degree rotational symmetry.
+/// v2.1 5600x3360 twin-lane octagonal arena with 180-degree rotational symmetry.
 #[derive(Debug, Clone)]
 pub struct MapLayout {
     pub width: f32,
@@ -115,19 +115,19 @@ pub struct MapLayout {
 
 impl Default for MapLayout {
     fn default() -> Self {
-        // Exact 1.75x scale of the v1 2400x1440 octagonal twin-lane dividers around center (2100, 1260).
+        // Exact 4/3x scale of 4200x2520 -> 5600x3360 octagonal twin-lane dividers around center (2800, 1680).
         let walls = vec![
             // Top & bottom central jungle dividers (leaving 4 wide jungle-to-lane corridors)
-            WallRect::new(1688.0, 542.0, 824.0, 102.0),
-            WallRect::new(1688.0, 1876.0, 824.0, 102.0),
+            WallRect::new(2251.0, 723.0, 1098.0, 136.0),
+            WallRect::new(2251.0, 2501.0, 1098.0, 136.0),
             // Left sanctuary chevron cliff (Blue side)
-            WallRect::new(884.0, 1094.0, 306.0, 332.0),
-            WallRect::new(1076.0, 936.0, 236.0, 166.0),
-            WallRect::new(1076.0, 1418.0, 236.0, 166.0),
+            WallRect::new(1179.0, 1459.0, 408.0, 442.0),
+            WallRect::new(1435.0, 1248.0, 315.0, 221.0),
+            WallRect::new(1435.0, 1891.0, 315.0, 221.0),
             // Right sanctuary chevron cliff (Red side, exact 180-deg mirror)
-            WallRect::new(3010.0, 1094.0, 306.0, 332.0),
-            WallRect::new(2888.0, 936.0, 236.0, 166.0),
-            WallRect::new(2888.0, 1418.0, 236.0, 166.0),
+            WallRect::new(4013.0, 1459.0, 408.0, 442.0),
+            WallRect::new(3850.0, 1248.0, 315.0, 221.0),
+            WallRect::new(3850.0, 1891.0, 315.0, 221.0),
         ];
 
         Self {
@@ -142,40 +142,40 @@ impl MapLayout {
     /// Clockwise vertices of the playable octagonal twin-lane arena.
     pub fn arena_polygon(&self) -> [Vec2; 8] {
         [
-            Vec2::new(140.0, 970.0),
-            Vec2::new(1164.0, 200.0),
-            Vec2::new(3036.0, 200.0),
-            Vec2::new(4060.0, 970.0),
-            Vec2::new(4060.0, 1550.0),
-            Vec2::new(3036.0, 2320.0),
-            Vec2::new(1164.0, 2320.0),
-            Vec2::new(140.0, 1550.0),
+            Vec2::new(187.0, 1293.0),
+            Vec2::new(1552.0, 267.0),
+            Vec2::new(4048.0, 267.0),
+            Vec2::new(5413.0, 1293.0),
+            Vec2::new(5413.0, 2067.0),
+            Vec2::new(4048.0, 3093.0),
+            Vec2::new(1552.0, 3093.0),
+            Vec2::new(187.0, 2067.0),
         ]
     }
 
     pub fn fountain_pos(&self, team: Team) -> Vec2 {
         match team {
-            Team::Blue => Vec2::new(262.0, self.height * 0.5),
-            Team::Red => Vec2::new(self.width - 262.0, self.height * 0.5),
+            Team::Blue => Vec2::new(350.0, self.height * 0.5),
+            Team::Red => Vec2::new(self.width - 350.0, self.height * 0.5),
         }
     }
 
     pub fn core_pos(&self, team: Team) -> Vec2 {
         match team {
-            Team::Blue => Vec2::new(535.0, self.height * 0.5),
-            Team::Red => Vec2::new(self.width - 535.0, self.height * 0.5),
+            Team::Blue => Vec2::new(713.0, self.height * 0.5),
+            Team::Red => Vec2::new(self.width - 713.0, self.height * 0.5),
         }
     }
 
     /// Inner gate tower guarding the base entrance on Top or Bottom lane.
     pub fn gate_tower_pos(&self, team: Team, lane: Lane) -> Vec2 {
         let x = match team {
-            Team::Blue => 1080.0,
-            Team::Red => self.width - 1080.0,
+            Team::Blue => 1440.0,
+            Team::Red => self.width - 1440.0,
         };
         let y = match lane {
-            Lane::Top => 560.0,
-            Lane::Bottom => self.height - 560.0,
+            Lane::Top => 747.0,
+            Lane::Bottom => self.height - 747.0,
         };
         Vec2::new(x, y)
     }
@@ -183,12 +183,12 @@ impl MapLayout {
     /// Outer lane tower guarding mid-lane on Top or Bottom lane.
     pub fn outer_tower_pos(&self, team: Team, lane: Lane) -> Vec2 {
         let x = match team {
-            Team::Blue => 1620.0,
-            Team::Red => self.width - 1620.0,
+            Team::Blue => 2160.0,
+            Team::Red => self.width - 2160.0,
         };
         let y = match lane {
-            Lane::Top => 360.0,
-            Lane::Bottom => self.height - 360.0,
+            Lane::Top => 480.0,
+            Lane::Bottom => self.height - 480.0,
         };
         Vec2::new(x, y)
     }
@@ -217,32 +217,32 @@ impl MapLayout {
     pub fn camp_spawns(&self) -> [CampSpawnInfo; 6] {
         [
             CampSpawnInfo {
-                pos: Vec2::new(1460.0, 860.0),
+                pos: Vec2::new(1947.0, 1147.0),
                 kind: CampKind::StoneGolem,
                 home_team: Some(Team::Blue),
             },
             CampSpawnInfo {
-                pos: Vec2::new(1460.0, self.height - 860.0),
+                pos: Vec2::new(1947.0, self.height - 1147.0),
                 kind: CampKind::StoneGolem,
                 home_team: Some(Team::Blue),
             },
             CampSpawnInfo {
-                pos: Vec2::new(self.width - 1460.0, 860.0),
+                pos: Vec2::new(self.width - 1947.0, 1147.0),
                 kind: CampKind::StoneGolem,
                 home_team: Some(Team::Red),
             },
             CampSpawnInfo {
-                pos: Vec2::new(self.width - 1460.0, self.height - 860.0),
+                pos: Vec2::new(self.width - 1947.0, self.height - 1147.0),
                 kind: CampKind::StoneGolem,
                 home_team: Some(Team::Red),
             },
             CampSpawnInfo {
-                pos: Vec2::new(self.width * 0.5, 835.0),
+                pos: Vec2::new(self.width * 0.5, 1113.0),
                 kind: CampKind::RiverSpiritTop,
                 home_team: None,
             },
             CampSpawnInfo {
-                pos: Vec2::new(self.width * 0.5, self.height - 835.0),
+                pos: Vec2::new(self.width * 0.5, self.height - 1113.0),
                 kind: CampKind::RiverSpiritBot,
                 home_team: None,
             },
@@ -261,24 +261,25 @@ impl MapLayout {
     /// Arched twin-lane waypoints passing through both outer and gate towers.
     pub fn lane_waypoints(&self, team: Team, lane: Lane) -> [Vec2; 6] {
         let (y_gate, y_outer, y_mid) = match lane {
-            Lane::Top => (560.0, 360.0, 340.0),
-            Lane::Bottom => (self.height - 560.0, self.height - 360.0, self.height - 340.0),
+            Lane::Top => (747.0, 480.0, 453.0),
+            Lane::Bottom => (self.height - 747.0, self.height - 480.0, self.height - 453.0),
         };
+        let x_mid = self.width * 0.5;
         match team {
             Team::Blue => [
-                Vec2::new(1080.0, y_gate),
-                Vec2::new(1620.0, y_outer),
-                Vec2::new(2100.0, y_mid),
-                Vec2::new(self.width - 1620.0, y_outer),
-                Vec2::new(self.width - 1080.0, y_gate),
+                Vec2::new(1440.0, y_gate),
+                Vec2::new(2160.0, y_outer),
+                Vec2::new(x_mid, y_mid),
+                Vec2::new(self.width - 2160.0, y_outer),
+                Vec2::new(self.width - 1440.0, y_gate),
                 self.core_pos(Team::Red),
             ],
             Team::Red => [
-                Vec2::new(self.width - 1080.0, y_gate),
-                Vec2::new(self.width - 1620.0, y_outer),
-                Vec2::new(2100.0, y_mid),
-                Vec2::new(1620.0, y_outer),
-                Vec2::new(1080.0, y_gate),
+                Vec2::new(self.width - 1440.0, y_gate),
+                Vec2::new(self.width - 2160.0, y_outer),
+                Vec2::new(x_mid, y_mid),
+                Vec2::new(2160.0, y_outer),
+                Vec2::new(1440.0, y_gate),
                 self.core_pos(Team::Blue),
             ],
         }

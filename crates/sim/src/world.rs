@@ -22,7 +22,7 @@ pub const MAX_TOTAL_SKILL_POINTS: u8 = 7;
 pub const MAX_LEVEL: u8 = 8;
 
 /// Cumulative XP thresholds for Lv.1 -> Lv.8 (7 skill points total).
-pub const LEVEL_XP: [f32; 8] = [0.0, 110.0, 350.0, 710.0, 1190.0, 1790.0, 2510.0, 3350.0];
+pub const LEVEL_XP: [f32; 8] = [0.0, 220.0, 620.0, 1240.0, 2120.0, 3300.0, 4820.0, 6700.0];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MatchOutcome {
@@ -66,6 +66,26 @@ pub enum MinionKind {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct TeamBossBuff {
     pub tier: u8,
+    pub remaining_ticks: u16,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatModKind {
+    /// Additive percentage modifier to movement speed (e.g. +0.20 for +20% haste, -0.35 for 35% slow).
+    MoveSpeedPct,
+    /// Additive percentage modifier to attack speed (e.g. +0.25 for +25% AS).
+    AttackSpeedPct,
+    /// Additive damage reduction (e.g. +0.25 for 25% DR).
+    DamageReductionPct,
+    /// Additive damage taken / vulnerability (e.g. +0.20 for +20% damage taken).
+    DamageTakenPct,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct StatModifier {
+    pub source_id: u32,
+    pub kind: StatModKind,
+    pub delta: f32,
     pub remaining_ticks: u16,
 }
 
@@ -141,18 +161,10 @@ pub struct HeroEntity {
     pub skill_charges: [u8; 3],
     pub skill_max_charges: [u8; 3],
     pub slow_ticks: u16,
-    pub slow_factor: f32,
     pub root_ticks: u16,
     pub knockup_ticks: u16,
     pub cc_immune_ticks: u16,
-    pub speed_boost_ticks: u16,
-    pub speed_boost_factor: f32,
-    pub as_boost_ticks: u16,
-    pub as_boost_factor: f32,
-    pub damage_reduction: f32,
-    pub damage_reduction_ticks: u16,
-    pub vulnerable_ticks: u16,
-    pub vulnerable_mult: f32,
+    pub stat_mods: Vec<StatModifier>,
     pub haste_zone_active: bool,
     pub dash: Option<DashState>,
     pub mirror: Option<MirrorAnchor>,
@@ -229,18 +241,10 @@ impl HeroEntity {
             skill_charges: [0; 3],
             skill_max_charges: [1; 3],
             slow_ticks: 0,
-            slow_factor: 1.0,
             root_ticks: 0,
             knockup_ticks: 0,
             cc_immune_ticks: 0,
-            speed_boost_ticks: 0,
-            speed_boost_factor: 1.0,
-            as_boost_ticks: 0,
-            as_boost_factor: 1.0,
-            damage_reduction: 0.0,
-            damage_reduction_ticks: 0,
-            vulnerable_ticks: 0,
-            vulnerable_mult: 1.0,
+            stat_mods: Vec::new(),
             haste_zone_active: false,
             dash: None,
             mirror: None,
@@ -301,25 +305,64 @@ impl HeroEntity {
             || self.dash.as_ref().map_or(false, |d| d.cc_immune)
     }
 
+    /// Applies an additive/subtractive stat modifier from `source_id`.
+    /// Same `(source_id, kind)` refreshes duration/delta; distinct sources stack additively.
+    pub fn apply_stat_mod(&mut self, source_id: u32, kind: StatModKind, delta: f32, duration_ticks: u16) {
+        if duration_ticks == 0 || delta.abs() < 1e-5 {
+            return;
+        }
+        if let Some(existing) = self
+            .stat_mods
+            .iter_mut()
+            .find(|m| m.source_id == source_id && m.kind == kind)
+        {
+            existing.delta = delta;
+            existing.remaining_ticks = existing.remaining_ticks.max(duration_ticks);
+        } else {
+            self.stat_mods.push(StatModifier {
+                source_id,
+                kind,
+                delta,
+                remaining_ticks: duration_ticks,
+            });
+        }
+        if kind == StatModKind::MoveSpeedPct && delta < 0.0 {
+            self.slow_ticks = self.slow_ticks.max(duration_ticks);
+        }
+    }
+
+    /// Removes all negative movement-speed (slow) modifiers.
+    pub fn cleanse_slows(&mut self) {
+        self.stat_mods
+            .retain(|m| !(m.kind == StatModKind::MoveSpeedPct && m.delta < 0.0));
+        self.slow_ticks = 0;
+    }
+
+    pub fn stat_mod_sum(&self, kind: StatModKind) -> f32 {
+        let cc_immune = self.is_cc_immune();
+        let mut sum = 0.0f32;
+        for m in &self.stat_mods {
+            if m.kind == kind {
+                if kind == StatModKind::MoveSpeedPct && m.delta < 0.0 && cc_immune {
+                    continue;
+                }
+                sum += m.delta;
+            }
+        }
+        sum
+    }
+
     pub fn effective_move_speed(&self) -> f32 {
-        let mut s = self.base_move_speed;
-        if self.slow_ticks > 0 && !self.is_cc_immune() {
-            s *= self.slow_factor;
-        }
-        if self.speed_boost_ticks > 0 {
-            s *= self.speed_boost_factor;
-        }
+        let mut ms_delta = self.stat_mod_sum(StatModKind::MoveSpeedPct);
         if self.river_top_buff_ticks > 0 {
-            s *= 1.15;
+            ms_delta += 0.15;
         }
-        s
+        self.base_move_speed * (1.0 + ms_delta).clamp(0.25, 2.50)
     }
 
     pub fn effective_attack_cooldown_ticks(&self) -> u16 {
-        let mut cd = self.stats.attack_cooldown;
-        if self.as_boost_ticks > 0 {
-            cd /= self.as_boost_factor;
-        }
+        let as_delta = self.stat_mod_sum(StatModKind::AttackSpeedPct);
+        let cd = self.stats.attack_cooldown / (1.0 + as_delta).clamp(0.30, 3.00);
         (cd * TICK_RATE as f32).round().max(12.0) as u16
     }
 
@@ -343,7 +386,7 @@ impl HeroEntity {
 
     pub fn grant_shield(&mut self, amount: f32, duration_ticks: u16) {
         let scaled = amount * self.stats.heal_shield_power;
-        self.shield = self.shield.max(scaled);
+        self.shield = (self.shield + scaled).min(self.max_hp * 1.5);
         self.shield_ticks = self.shield_ticks.max(duration_ticks);
     }
 
@@ -1229,6 +1272,7 @@ impl SimWorld {
                 h.shield = 0.0;
                 h.shield_ticks = 0;
                 h.slow_ticks = 0;
+                h.stat_mods.clear();
                 h.root_ticks = 0;
                 h.knockup_ticks = 0;
                 h.dash = None;
@@ -1260,20 +1304,22 @@ impl SimWorld {
                 if h.last_hit_ticks == 0 { h.last_hit_by = None; }
             }
             if h.attack_cd_ticks > 0 { h.attack_cd_ticks -= 1; }
-            if h.slow_ticks > 0 { h.slow_ticks -= 1; }
             if h.root_ticks > 0 { h.root_ticks -= 1; }
             if h.knockup_ticks > 0 { h.knockup_ticks -= 1; }
             if h.cc_immune_ticks > 0 { h.cc_immune_ticks -= 1; }
-            if h.speed_boost_ticks > 0 { h.speed_boost_ticks -= 1; }
-            if h.as_boost_ticks > 0 { h.as_boost_ticks -= 1; }
-            if h.damage_reduction_ticks > 0 {
-                h.damage_reduction_ticks -= 1;
-                if h.damage_reduction_ticks == 0 { h.damage_reduction = 0.0; }
-            }
-            if h.vulnerable_ticks > 0 {
-                h.vulnerable_ticks -= 1;
-                if h.vulnerable_ticks == 0 { h.vulnerable_mult = 1.0; }
-            }
+            let mut max_slow_ticks = 0u16;
+            h.stat_mods.retain_mut(|m| {
+                if m.remaining_ticks > 1 {
+                    m.remaining_ticks -= 1;
+                    if m.kind == StatModKind::MoveSpeedPct && m.delta < 0.0 {
+                        max_slow_ticks = max_slow_ticks.max(m.remaining_ticks);
+                    }
+                    true
+                } else {
+                    false
+                }
+            });
+            h.slow_ticks = max_slow_ticks;
             if h.return_dash_ticks > 0 { h.return_dash_ticks -= 1; }
             if h.multi_shot_ticks > 0 { h.multi_shot_ticks -= 1; }
             if h.empowered_stride_ticks > 0 { h.empowered_stride_ticks -= 1; }
@@ -1485,8 +1531,7 @@ impl SimWorld {
                 let do_slow = self.heroes[ti].shield_thorns_slow;
                 self.apply_damage(Some(ti), TargetId::Hero(i), refl);
                 if do_slow && !self.heroes[i].is_cc_immune() {
-                    self.heroes[i].slow_ticks = self.heroes[i].slow_ticks.max(90);
-                    self.heroes[i].slow_factor = self.heroes[i].slow_factor.min(0.60);
+                    self.heroes[i].apply_stat_mod(1000 + ti as u32, StatModKind::MoveSpeedPct, -0.40, 90);
                 }
             }
         }
@@ -1521,10 +1566,8 @@ impl SimWorld {
                             self.heroes[i].skill_cd_ticks[slot] /= 2;
                         }
                         if dash.frenzy_on_hero_hit {
-                            self.heroes[i].as_boost_ticks = self.heroes[i].as_boost_ticks.max(360);
-                            self.heroes[i].as_boost_factor = self.heroes[i].as_boost_factor.max(1.35);
-                            self.heroes[i].speed_boost_ticks = self.heroes[i].speed_boost_ticks.max(360);
-                            self.heroes[i].speed_boost_factor = self.heroes[i].speed_boost_factor.max(1.25);
+                            self.heroes[i].apply_stat_mod(1100 + i as u32, StatModKind::AttackSpeedPct, 0.35, 360);
+                            self.heroes[i].apply_stat_mod(1100 + i as u32, StatModKind::MoveSpeedPct, 0.25, 360);
                         }
                         if !self.heroes[ti].is_cc_immune() {
                             if dash.knockback > 0.0 {
@@ -1540,8 +1583,7 @@ impl SimWorld {
                             }
                         }
                         if dash.expose_debuff_ticks > 0 {
-                            self.heroes[ti].vulnerable_ticks = self.heroes[ti].vulnerable_ticks.max(dash.expose_debuff_ticks);
-                            self.heroes[ti].vulnerable_mult = self.heroes[ti].vulnerable_mult.max(1.20);
+                            self.heroes[ti].apply_stat_mod(1200 + i as u32, StatModKind::DamageTakenPct, 0.20, dash.expose_debuff_ticks);
                         }
                         if dash.stop_on_hero {
                             stopped = true;
@@ -1559,8 +1601,7 @@ impl SimWorld {
             // Dash ended — apply end effects
             let end_pos = self.heroes[i].pos;
             if dash.end_speed_boost_ticks > 0 {
-                self.heroes[i].speed_boost_ticks = self.heroes[i].speed_boost_ticks.max(dash.end_speed_boost_ticks);
-                self.heroes[i].speed_boost_factor = self.heroes[i].speed_boost_factor.max(dash.end_speed_boost_factor);
+                self.heroes[i].apply_stat_mod(1300 + i as u32, StatModKind::MoveSpeedPct, dash.end_speed_boost_factor - 1.0, dash.end_speed_boost_ticks);
             }
             if dash.end_slow_radius > 0.0 {
                 self.zones.push(Zone {
@@ -1619,8 +1660,7 @@ impl SimWorld {
                             self.heroes[ti].pos = pr;
                         }
                         if slow_factor < 1.0 {
-                            self.heroes[ti].slow_ticks = self.heroes[ti].slow_ticks.max(120);
-                            self.heroes[ti].slow_factor = self.heroes[ti].slow_factor.min(slow_factor);
+                            self.heroes[ti].apply_stat_mod(1400 + owner as u32, StatModKind::MoveSpeedPct, slow_factor - 1.0, 120);
                         }
                     }
                 }
@@ -1706,14 +1746,13 @@ impl SimWorld {
                     return 0.0;
                 }
                 let mut dmg = amount;
-                if self.heroes[ti].vulnerable_ticks > 0 {
-                    dmg *= self.heroes[ti].vulnerable_mult;
-                }
-                let mut dr = self.heroes[ti].damage_reduction;
+                let dmg_taken_delta = self.heroes[ti].stat_mod_sum(StatModKind::DamageTakenPct);
+                dmg *= (1.0 + dmg_taken_delta).clamp(0.50, 2.50);
+                let mut dr = self.heroes[ti].stat_mod_sum(StatModKind::DamageReductionPct);
                 if let Some(d) = &self.heroes[ti].dash {
-                    dr = dr.max(d.damage_reduction);
+                    dr += d.damage_reduction;
                 }
-                dmg *= (1.0 - dr).max(0.15);
+                dmg *= 1.0 - dr.clamp(0.0, 0.80);
 
                 self.heroes[ti].out_of_combat_ticks = 0;
                 self.heroes[ti].hit_flash_ticks = 6;
@@ -1951,6 +1990,8 @@ impl SimWorld {
             v.mirror = None;
             v.furnace_ticks = 0;
             v.overdrive_ticks = 0;
+            v.stat_mods.clear();
+            v.slow_ticks = 0;
         }
 
         if let Some(ki) = killer_idx {
@@ -2096,9 +2137,8 @@ impl SimWorld {
                 if let TargetId::Hero(ti) = c.id {
                     hero_hits += 1;
                     if !self.heroes[ti].is_cc_immune() {
-                        if tg.slow_ticks > 0 {
-                            self.heroes[ti].slow_ticks = self.heroes[ti].slow_ticks.max(tg.slow_ticks);
-                            self.heroes[ti].slow_factor = self.heroes[ti].slow_factor.min(tg.slow_factor);
+                        if tg.slow_ticks > 0 && tg.slow_factor < 1.0 {
+                            self.heroes[ti].apply_stat_mod(1500 + tg.owner as u32, StatModKind::MoveSpeedPct, tg.slow_factor - 1.0, tg.slow_ticks);
                         }
                         if tg.root_ticks > 0 {
                             self.heroes[ti].root_ticks = self.heroes[ti].root_ticks.max(tg.root_ticks);
@@ -2271,9 +2311,10 @@ impl SimWorld {
                     }
 
                     if let TargetId::Hero(ti) = c.id {
-                        if self.projectiles[i].slow_ticks > 0 && !self.heroes[ti].is_cc_immune() {
-                            self.heroes[ti].slow_ticks = self.heroes[ti].slow_ticks.max(self.projectiles[i].slow_ticks);
-                            self.heroes[ti].slow_factor = self.heroes[ti].slow_factor.min(self.projectiles[i].slow_factor);
+                        if self.projectiles[i].slow_ticks > 0 && self.projectiles[i].slow_factor < 1.0 && !self.heroes[ti].is_cc_immune() {
+                            let slow_delta = self.projectiles[i].slow_factor - 1.0;
+                            let slow_dur = self.projectiles[i].slow_ticks;
+                            self.heroes[ti].apply_stat_mod(1600 + owner as u32, StatModKind::MoveSpeedPct, slow_delta, slow_dur);
                         }
                         if self.projectiles[i].apply_frost_stack {
                             self.heroes[ti].frost_stacks += 1;
@@ -2400,8 +2441,7 @@ impl SimWorld {
                 if self.heroes[hi].team == z_team {
                     if inside {
                         if z_ally_ms > 0.0 {
-                            self.heroes[hi].speed_boost_ticks = self.heroes[hi].speed_boost_ticks.max(10);
-                            self.heroes[hi].speed_boost_factor = self.heroes[hi].speed_boost_factor.max(1.0 + z_ally_ms);
+                            self.heroes[hi].apply_stat_mod(1700 + z_owner as u32, StatModKind::MoveSpeedPct, z_ally_ms, 10);
                         }
                         if z_ally_haste {
                             self.heroes[hi].haste_zone_active = true;
@@ -2412,8 +2452,7 @@ impl SimWorld {
                     }
                 } else if inside {
                     if z_slow < 1.0 && !self.heroes[hi].is_cc_immune() {
-                        self.heroes[hi].slow_ticks = self.heroes[hi].slow_ticks.max(12);
-                        self.heroes[hi].slow_factor = self.heroes[hi].slow_factor.min(z_slow);
+                        self.heroes[hi].apply_stat_mod(1800 + z_owner as u32, StatModKind::MoveSpeedPct, z_slow - 1.0, 12);
                     }
                     if dwell_limit > 0 {
                         self.zones[i].dwell_timers[hi] = self.zones[i].dwell_timers[hi].saturating_add(1);
@@ -2487,8 +2526,7 @@ impl SimWorld {
                     self.heroes[ti].root_ticks = self.heroes[ti].root_ticks.max(trap.root_ticks);
                 }
                 if trap.shred_debuff {
-                    self.heroes[ti].vulnerable_ticks = self.heroes[ti].vulnerable_ticks.max(240);
-                    self.heroes[ti].vulnerable_mult = self.heroes[ti].vulnerable_mult.max(1.25);
+                    self.heroes[ti].apply_stat_mod(1900 + trap.owner as u32, StatModKind::DamageTakenPct, 0.25, 240);
                 }
                 if trap.spawn_snare_field {
                     self.zones.push(Zone {
@@ -2537,14 +2575,12 @@ impl SimWorld {
                 if self.heroes[hi].team == wteam && ally_gate && self.temp_walls[i].hit_cooldowns[hi] == 0 {
                     self.temp_walls[i].hit_cooldowns[hi] = 180;
                     self.heroes[hi].grant_shield(160.0, 180);
-                    self.heroes[hi].speed_boost_ticks = self.heroes[hi].speed_boost_ticks.max(150);
-                    self.heroes[hi].speed_boost_factor = self.heroes[hi].speed_boost_factor.max(1.25);
+                    self.heroes[hi].apply_stat_mod(2000 + wowner as u32, StatModKind::MoveSpeedPct, 0.25, 150);
                 } else if self.heroes[hi].team != wteam && corrosive && self.temp_walls[i].hit_cooldowns[hi] == 0 {
                     self.temp_walls[i].hit_cooldowns[hi] = 90;
                     self.apply_damage(Some(wowner), TargetId::Hero(hi), 90.0 * self.heroes[wowner].stats.skill_dmg_mult);
                     if !self.heroes[hi].is_cc_immune() {
-                        self.heroes[hi].slow_ticks = self.heroes[hi].slow_ticks.max(90);
-                        self.heroes[hi].slow_factor = self.heroes[hi].slow_factor.min(0.60);
+                        self.heroes[hi].apply_stat_mod(2100 + wowner as u32, StatModKind::MoveSpeedPct, -0.40, 90);
                     }
                 }
             }
@@ -2596,8 +2632,7 @@ impl SimWorld {
                             if slow_on_hit {
                                 if let TargetId::Hero(ti) = t.id {
                                     if !self.heroes[ti].is_cc_immune() {
-                                        self.heroes[ti].slow_ticks = self.heroes[ti].slow_ticks.max(90);
-                                        self.heroes[ti].slow_factor = self.heroes[ti].slow_factor.min(0.70);
+                                        self.heroes[ti].apply_stat_mod(2200 + owner as u32, StatModKind::MoveSpeedPct, -0.30, 90);
                                     }
                                 }
                             }

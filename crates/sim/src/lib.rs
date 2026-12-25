@@ -124,8 +124,8 @@ mod tests {
         let lv1_hp = w.heroes[0].max_hp;
         let lv1_range = w.heroes[0].attack_range;
 
-        // Level up to Lv.2 (110 XP) -> passive growth applies immediately BEFORE spending SP!
-        w.heroes[0].add_xp(110.0);
+        // Level up to Lv.2 (220 XP) -> passive growth applies immediately BEFORE spending SP!
+        w.heroes[0].add_xp(220.0);
         assert_eq!(w.heroes[0].level, 2);
         assert_eq!(w.heroes[0].skill_points, 1);
         assert!((w.heroes[0].max_hp - (lv1_hp + 80.0)).abs() < 1e-3);
@@ -137,7 +137,7 @@ mod tests {
         assert!((w.heroes[0].attack_range - (lv1_range + 50.0)).abs() < 1e-3);
 
         // Grant enough XP to reach Lv.8 (max 7 SP total).
-        w.heroes[0].add_xp(5000.0);
+        w.heroes[0].add_xp(7000.0);
         assert_eq!(w.heroes[0].level, 8);
         assert_eq!(w.heroes[0].earned_skill_points, 7);
         // 3+0+0 is completely legal (no artificial tier gates).
@@ -193,10 +193,10 @@ mod tests {
         w.apply_damage(Some(0), TargetId::Boss, 9999.0);
         assert!(!w.boss.alive);
         assert_eq!(w.team_boss_buffs[Team::Blue.index()].tier, 1);
-        // +360 XP pushes Lv.1 heroes to Lv.3 (350 XP threshold -> 2 SP).
+        // +360 XP pushes Lv.1 heroes to Lv.2 (220 XP threshold -> 1 SP).
         for i in 0..3 {
-            assert_eq!(w.heroes[i].level, 3);
-            assert_eq!(w.heroes[i].skill_points, 2);
+            assert_eq!(w.heroes[i].level, 2);
+            assert_eq!(w.heroes[i].skill_points, 1);
         }
 
         // Past 15:00 (54,000 ticks), match must still be Ongoing (no forced draw).
@@ -239,19 +239,21 @@ mod tests {
             101,
         );
         // Unlock Xiao S1 and Cen S3 (with 2R backstep)
-        w.heroes[0].add_xp(500.0);
+        w.heroes[0].add_xp(650.0);
         assert!(w.heroes[0].apply_upgrade(0, UpgradeChoice::Left));
-        w.heroes[1].add_xp(1000.0);
+        w.heroes[1].add_xp(1300.0);
         assert!(w.heroes[1].apply_upgrade(2, UpgradeChoice::Left));
         assert!(w.heroes[1].apply_upgrade(2, UpgradeChoice::Right));
 
         // 1. Enemy in range of Xiao S1 while Xiao is facing completely backwards (-1, 0):
         // Hook MUST lock onto the enemy hero at (2100, 1000), ignoring facing!
-        w.heroes[0].pos = Vec2::new(2100.0, 1260.0);
+        let cx = w.map.width * 0.5;
+        let cy = w.map.height * 0.5;
+        w.heroes[0].pos = Vec2::new(cx, cy);
         w.heroes[0].facing = Vec2::new(-1.0, 0.0);
-        w.heroes[3].pos = Vec2::new(2100.0, 1000.0);
-        w.heroes[4].pos = Vec2::new(3800.0, 1260.0);
-        w.heroes[5].pos = Vec2::new(3800.0, 1260.0);
+        w.heroes[3].pos = Vec2::new(cx, cy - 260.0);
+        w.heroes[4].pos = Vec2::new(w.map.width - 300.0, cy);
+        w.heroes[5].pos = Vec2::new(w.map.width - 300.0, cy);
         crate::skills::cast_hero_skill(&mut w, 0, 0);
         let hook = w.projectiles.last().expect("Xiao hook projectile spawned");
         assert!(hook.dir.y < -0.95, "Hook must auto-lock onto enemy above, got {:?}", hook.dir);
@@ -261,7 +263,7 @@ mod tests {
         w.projectiles.clear();
         w.heroes[0].skill_charges[0] = 1;
         w.heroes[0].facing = Vec2::new(0.0, -1.0);
-        w.heroes[3].pos = Vec2::new(3800.0, 1260.0);
+        w.heroes[3].pos = Vec2::new(w.map.width - 300.0, cy);
         crate::skills::cast_hero_skill(&mut w, 0, 0);
         let hook2 = w.projectiles.last().expect("Xiao fallback hook spawned");
         let to_red_core = w.map.core_pos(Team::Red).sub(w.heroes[0].pos).normalize_or(Vec2::new(1.0, 0.0));
@@ -269,7 +271,7 @@ mod tests {
 
         // 3. No enemy in range of Cen S3 (2R retreat backstep) while facing straight down (0, 1):
         // Arrow aims at Red core, retreat dash goes toward Blue (allied) core!
-        w.heroes[1].pos = Vec2::new(2100.0, 1260.0);
+        w.heroes[1].pos = Vec2::new(cx, cy);
         w.heroes[1].facing = Vec2::new(0.0, 1.0);
         crate::skills::cast_hero_skill(&mut w, 1, 2);
         let dash = w.heroes[1].dash.as_ref().expect("Cen S3 2R backstep dash spawned");
@@ -301,7 +303,7 @@ mod tests {
 
         // Move all Red heroes far away and clear jungle camps so only the tower is nearby
         for hi in 3..6 {
-            w.heroes[hi].pos = Vec2::new(3950.0, 1260.0);
+            w.heroes[hi].pos = Vec2::new(w.map.width - 250.0, w.map.height * 0.5);
         }
         for c in &mut w.camps {
             c.alive = false;
@@ -363,7 +365,7 @@ mod tests {
         );
 
         // 4. Basic attacks still target and damage the tower:
-        w.heroes[3].pos = Vec2::new(3950.0, 1260.0);
+        w.heroes[3].pos = Vec2::new(w.map.width - 250.0, w.map.height * 0.5);
         w.heroes[0].pos = Vec2::new(tower_pos.x - 160.0, tower_pos.y);
         w.heroes[0].attack_cd_ticks = 0;
         let tower_hp_before_aa = w.towers[tower_idx].hp;
@@ -373,6 +375,102 @@ mod tests {
         assert!(
             w.towers[tower_idx].hp < tower_hp_before_aa,
             "Hero basic attack must still damage the tower"
+        );
+    }
+
+    #[test]
+    fn stat_modifiers_and_shields_stack_additively_never_overwrite() {
+        let mut w = SimWorld::new(
+            [HeroId::Pan, HeroId::Lan, HeroId::Cen],
+            [HeroId::Li, HeroId::Jin, HeroId::Mo],
+            777,
+        );
+        let base_ms = w.heroes[0].base_move_speed;
+        // Two distinct speed boosts (+20% and +22%) stack additively to +42%, not max(1.20, 1.22).
+        w.heroes[0].apply_stat_mod(1, crate::world::StatModKind::MoveSpeedPct, 0.20, 120);
+        w.heroes[0].apply_stat_mod(2, crate::world::StatModKind::MoveSpeedPct, 0.22, 120);
+        let ms_boosted = w.heroes[0].effective_move_speed();
+        assert!(
+            (ms_boosted - base_ms * 1.42).abs() < 0.5,
+            "Expected additive +42% MS ({}), got {}",
+            base_ms * 1.42,
+            ms_boosted
+        );
+
+        // Adding a -35% slow subtracts from the net modifier: +0.20 + 0.22 - 0.35 = +0.07 -> 1.07x base.
+        w.heroes[0].apply_stat_mod(3, crate::world::StatModKind::MoveSpeedPct, -0.35, 120);
+        let ms_net = w.heroes[0].effective_move_speed();
+        assert!(
+            (ms_net - base_ms * 1.07).abs() < 0.5,
+            "Expected net +7% MS ({}), got {}",
+            base_ms * 1.07,
+            ms_net
+        );
+
+        // Cleanse removes only negative MS modifiers, restoring +42%.
+        w.heroes[0].cleanse_slows();
+        assert!((w.heroes[0].effective_move_speed() - base_ms * 1.42).abs() < 0.5);
+
+        // Shields add instead of overwriting.
+        w.heroes[0].grant_shield(200.0, 180);
+        w.heroes[0].grant_shield(150.0, 180);
+        assert!(
+            (w.heroes[0].shield - 350.0).abs() < 0.5,
+            "Expected additive shield 350.0, got {}",
+            w.heroes[0].shield
+        );
+
+        // Damage reduction and vulnerability both stack additively.
+        w.heroes[3].apply_stat_mod(10, crate::world::StatModKind::DamageReductionPct, 0.25, 120);
+        w.heroes[3].apply_stat_mod(11, crate::world::StatModKind::DamageReductionPct, 0.30, 120);
+        w.heroes[3].apply_stat_mod(12, crate::world::StatModKind::DamageTakenPct, 0.20, 120);
+        w.heroes[3].apply_stat_mod(13, crate::world::StatModKind::DamageTakenPct, 0.25, 120);
+        let hp_before = w.heroes[3].hp;
+        // Net: raw 100 * (1 + 0.45) * (1 - 0.55) = 100 * 1.45 * 0.45 = 65.25
+        let dealt = w.apply_damage(Some(0), TargetId::Hero(3), 100.0);
+        assert!(
+            (dealt - 65.25).abs() < 0.5 && (hp_before - w.heroes[3].hp - 65.25).abs() < 0.5,
+            "Expected additive DR+Vuln damage 65.25, got {}",
+            dealt
+        );
+    }
+
+    #[test]
+    fn five_minute_match_pacing_stays_below_lv7() {
+        let mut w = SimWorld::new(
+            [HeroId::Pan, HeroId::Jing, HeroId::Cen],
+            [HeroId::Jin, HeroId::Lan, HeroId::Mo],
+            2026,
+        );
+        // Simulate exactly 5 minutes (18,000 ticks at 60 Hz)
+        for _ in 0..(5 * 60 * 60) {
+            if w.outcome != MatchOutcome::Ongoing {
+                break;
+            }
+            let mut cmds = [HeroCommand::default(); 6];
+            for i in 0..6 {
+                cmds[i] = decide_bot_command(&w, i);
+            }
+            w.step(&cmds);
+        }
+        let max_lvl = w.heroes.iter().map(|h| h.level).max().unwrap_or(1);
+        let avg_lvl = w.average_hero_level();
+        eprintln!(
+            "5:00 pacing check -> levels: {:?}, avg: {:.2}, max: {}",
+            w.heroes.iter().map(|h| h.level).collect::<Vec<_>>(),
+            avg_lvl,
+            max_lvl
+        );
+        assert!(
+            max_lvl <= 6,
+            "No hero should hit Lv.7+ before 5:00 (got max Lv.{}, avg {:.2})",
+            max_lvl,
+            avg_lvl
+        );
+        assert!(
+            avg_lvl >= 3.0 && avg_lvl <= 5.5,
+            "5:00 average level should be in [3.0, 5.5], got {:.2}",
+            avg_lvl
         );
     }
 }
