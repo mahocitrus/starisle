@@ -5,7 +5,7 @@ use xianting_sim::map::Team;
 use crate::i18n::{hero_full_name, hero_name, hero_role_and_skills, Lang, UiFont};
 use crate::render_entities::draw_hero_portrait;
 
-pub const ALL_HEROES: [HeroId; 3] = [HeroId::Pan, HeroId::Jing, HeroId::Cen];
+pub const ALL_HEROES: [HeroId; 10] = HeroId::ALL;
 
 #[derive(Default, Clone, Copy)]
 pub struct MenuInput {
@@ -346,16 +346,16 @@ impl DraftState {
         match self.step {
             DraftStep::BlueBan => {
                 if input.left {
-                    self.cursor = if self.cursor == 0 { 2 } else if self.cursor == 3 { 0 } else { self.cursor - 1 };
+                    self.cursor = if self.cursor == 0 { 9 } else if self.cursor == 10 { 5 } else { self.cursor - 1 };
                 }
                 if input.right {
-                    self.cursor = if self.cursor >= 2 { 0 } else { self.cursor + 1 };
+                    self.cursor = if self.cursor >= 9 { 0 } else { self.cursor + 1 };
                 }
                 if input.down {
-                    self.cursor = 3;
+                    self.cursor = if self.cursor < 5 { self.cursor + 5 } else { 10 };
                 }
-                if input.up && self.cursor == 3 {
-                    self.cursor = 1;
+                if input.up {
+                    self.cursor = if self.cursor == 10 { 7 } else if self.cursor >= 5 { self.cursor - 5 } else { self.cursor };
                 }
 
                 let mut confirmed = input.confirm;
@@ -367,52 +367,53 @@ impl DraftState {
                 }
 
                 if confirmed {
-                    if self.cursor < 3 {
+                    if self.cursor < 10 {
                         self.blue_ban = Some(ALL_HEROES[self.cursor]);
                     } else {
                         self.blue_ban = None;
                     }
                     self.step = DraftStep::RedBan;
-                    self.ai_timer = 0.65;
+                    self.ai_timer = 0.55;
                 }
             }
             DraftStep::RedBan => {
                 self.ai_timer -= dt;
                 if self.ai_timer <= 0.0 {
-                    if let Some(b) = self.blue_ban {
-                        self.red_ban = Some(b);
-                    } else {
-                        let idx = (self.seed as usize) % ALL_HEROES.len();
-                        self.red_ban = Some(ALL_HEROES[idx]);
+                    let mut idx = (self.seed as usize) % ALL_HEROES.len();
+                    if self.blue_ban == Some(ALL_HEROES[idx]) {
+                        idx = (idx + 1) % ALL_HEROES.len();
                     }
+                    self.red_ban = Some(ALL_HEROES[idx]);
                     self.step = DraftStep::BluePick1;
                     self.cursor = self.first_unbanned_index();
                 }
             }
             DraftStep::BluePick1 => {
-                if self.cursor >= 3 || self.is_banned(ALL_HEROES[self.cursor]) {
+                if self.cursor >= 10 || self.is_banned(ALL_HEROES[self.cursor]) {
                     self.cursor = self.first_unbanned_index();
                 }
                 if input.left {
-                    for _ in 0..3 {
-                        self.cursor = if self.cursor == 0 { 2 } else { self.cursor - 1 };
-                        if !self.is_banned(ALL_HEROES[self.cursor]) {
-                            break;
-                        }
+                    for _ in 0..10 {
+                        self.cursor = if self.cursor == 0 { 9 } else { self.cursor - 1 };
+                        if !self.is_banned(ALL_HEROES[self.cursor]) { break; }
                     }
                 }
                 if input.right {
-                    for _ in 0..3 {
-                        self.cursor = (self.cursor + 1) % 3;
-                        if !self.is_banned(ALL_HEROES[self.cursor]) {
-                            break;
-                        }
+                    for _ in 0..10 {
+                        self.cursor = (self.cursor + 1) % 10;
+                        if !self.is_banned(ALL_HEROES[self.cursor]) { break; }
+                    }
+                }
+                if input.up || input.down {
+                    let next = (self.cursor + 5) % 10;
+                    if !self.is_banned(ALL_HEROES[next]) {
+                        self.cursor = next;
                     }
                 }
 
                 let mut confirmed = input.confirm;
                 if let Some(hit) = hit_test_draft_cards(input.mouse_pos, sw, sh, false) {
-                    if hit < 3 && !self.is_banned(ALL_HEROES[hit]) {
+                    if hit < 10 && !self.is_banned(ALL_HEROES[hit]) {
                         self.cursor = hit;
                         if input.mouse_clicked {
                             confirmed = true;
@@ -420,10 +421,10 @@ impl DraftState {
                     }
                 }
 
-                if confirmed && self.cursor < 3 && !self.is_banned(ALL_HEROES[self.cursor]) {
+                if confirmed && self.cursor < 10 && !self.is_banned(ALL_HEROES[self.cursor]) {
                     self.blue_picks[0] = Some(ALL_HEROES[self.cursor]);
                     self.step = DraftStep::RedPick1;
-                    self.ai_timer = 0.45;
+                    self.ai_timer = 0.35;
                 }
             }
             DraftStep::RedPick1 => {
@@ -612,12 +613,15 @@ impl DraftState {
             );
         }
 
-        // 3. Center Hero Selection Cards
-        let (card_w, card_h, gap, start_x, card_y) = draft_card_layout(sw, sh);
+        // 3. Center 2x5 Hero Selection Grid (10 Heroes)
+        let (card_w, card_h, gap, start_x, start_y) = draft_card_layout(sw, sh);
         let interactive = matches!(self.step, DraftStep::BlueBan | DraftStep::BluePick1);
 
         for (idx, &hid) in ALL_HEROES.iter().enumerate() {
-            let cx = start_x + idx as i32 * (card_w + gap);
+            let col_i = (idx % 5) as i32;
+            let row_i = (idx / 5) as i32;
+            let cx = start_x + col_i * (card_w + gap);
+            let cy = start_y + row_i * (card_h + gap);
             let banned = self.is_banned(hid);
             let focused = interactive && self.cursor == idx;
             let spec = hero_spec(hid);
@@ -641,14 +645,14 @@ impl DraftState {
                 Color::new(78, 102, 128, 195)
             };
 
-            d.draw_rectangle(cx, card_y, card_w, card_h, bg);
-            d.draw_rectangle_lines(cx, card_y, card_w, card_h, border);
+            d.draw_rectangle(cx, cy, card_w, card_h, bg);
+            d.draw_rectangle_lines(cx, cy, card_w, card_h, border);
             if focused {
-                d.draw_rectangle_lines(cx - 1, card_y - 1, card_w + 2, card_h + 2, border);
+                d.draw_rectangle_lines(cx - 1, cy - 1, card_w + 2, card_h + 2, border);
             }
 
             let port_x = cx as f32 + card_w as f32 * 0.5;
-            let port_y = card_y as f32 + if compact { 36.0 } else { 64.0 };
+            let port_y = cy as f32 + if compact { 24.0 } else { 40.0 };
             let (pcol, acol) = if banned {
                 (Color::new(96, 96, 102, 255), Color::new(132, 132, 138, 255))
             } else {
@@ -656,72 +660,75 @@ impl DraftState {
                     HeroId::Pan => (Color::new(56, 212, 164, 255), Color::new(248, 214, 104, 255)),
                     HeroId::Jing => (Color::new(78, 178, 255, 255), Color::new(168, 242, 255, 255)),
                     HeroId::Cen => (Color::new(242, 136, 76, 255), Color::new(252, 222, 124, 255)),
+                    HeroId::Jin => (Color::new(232, 92, 54, 255), Color::new(255, 198, 86, 255)),
+                    HeroId::Lan => (Color::new(76, 226, 186, 255), Color::new(178, 255, 232, 255)),
+                    HeroId::Mo => (Color::new(112, 128, 172, 255), Color::new(236, 232, 218, 255)),
+                    HeroId::Xiao => (Color::new(166, 86, 226, 255), Color::new(232, 168, 255, 255)),
+                    HeroId::Li => (Color::new(98, 196, 255, 255), Color::new(212, 246, 255, 255)),
+                    HeroId::Shuo => (Color::new(226, 164, 62, 255), Color::new(255, 232, 142, 255)),
+                    HeroId::Kui => (Color::new(186, 148, 88, 255), Color::new(255, 212, 96, 255)),
                 }
             };
-            draw_hero_portrait(d, hid, port_x, port_y, pcol, acol, if compact { 0.72 } else { 1.15 }, time);
+            draw_hero_portrait(d, hid, port_x, port_y, pcol, acol, if compact { 0.52 } else { 0.78 }, time);
 
-            let (role, skills_txt) = hero_role_and_skills(hid, lang);
-            let nfs = if compact { 13 } else { 19 };
-            let rfs = if compact { 10 } else { 13 };
-            let tag = if compact {
-                hero_name(hid, lang)
-            } else {
-                hero_full_name(hid, lang)
-            };
+            let nfs = if compact { 12 } else { 15 };
+            let rfs = if compact { 10 } else { 12 };
+            let tag = hero_name(hid, lang);
             let tag_w = font.measure_text(tag, nfs);
             font.draw_text(
                 tag,
                 cx + (card_w - tag_w) / 2,
-                card_y + if compact { 61 } else { 110 },
+                cy + if compact { 43 } else { 70 },
                 nfs,
                 if banned { Color::GRAY } else { Color::RAYWHITE },
             );
 
-            let rw = font.measure_text(role, rfs);
-            font.draw_text(
-                role,
-                cx + (card_w - rw) / 2,
-                card_y + if compact { 77 } else { 134 },
-                rfs,
-                if banned { Color::DARKGRAY } else { Color::SKYBLUE },
-            );
-
-            let hp_s = format!("HP {}", spec.max_hp as i32);
+            let hp_s = format!("HP {}", spec.base_max_hp as i32);
             let hpw = font.measure_text(&hp_s, rfs);
             font.draw_text(
                 &hp_s,
                 cx + (card_w - hpw) / 2,
-                card_y + if compact { 92 } else { 155 },
+                cy + if compact { 58 } else { 90 },
                 rfs,
                 if banned { Color::DARKGRAY } else { Color::new(112, 238, 168, 255) },
             );
 
-            if !compact {
-                let sw_txt = font.measure_text(skills_txt, 12);
-                font.draw_text(
-                    skills_txt,
-                    cx + (card_w - sw_txt) / 2,
-                    card_y + 180,
-                    12,
-                    Color::LIGHTGRAY,
-                );
-            }
-
             if banned {
                 let ban_lbl = match lang {
-                    Lang::Zh => "已禁用",
-                    Lang::En => "BANNED",
+                    Lang::Zh => "禁用",
+                    Lang::En => "BAN",
                 };
                 let ban_w = font.measure_text(ban_lbl, nfs);
-                d.draw_rectangle(cx + 4, card_y + card_h / 2 - 12, card_w - 8, 24, Color::new(165, 28, 32, 230));
-                font.draw_text(ban_lbl, cx + (card_w - ban_w) / 2, card_y + card_h / 2 - nfs / 2, nfs, Color::WHITE);
+                d.draw_rectangle(cx + 4, cy + card_h / 2 - 10, card_w - 8, 20, Color::new(165, 28, 32, 230));
+                font.draw_text(ban_lbl, cx + (card_w - ban_w) / 2, cy + card_h / 2 - nfs / 2, nfs, Color::WHITE);
             }
+        }
+
+        // Focused Hero Detail Bar below 2x5 grid
+        if self.cursor < 10 {
+            let hid = ALL_HEROES[self.cursor];
+            let spec = hero_spec(hid);
+            let (role, skills_txt) = hero_role_and_skills(hid, lang);
+            let info_y = start_y + card_h * 2 + gap + if compact { 6 } else { 12 };
+            let detail = match lang {
+                Lang::Zh => format!(
+                    "{}  |  {}  |  每级 +{}HP +{}攻  |  {}",
+                    hero_full_name(hid, lang), role, spec.hp_per_lvl as i32, spec.dmg_per_lvl as i32, skills_txt
+                ),
+                Lang::En => format!(
+                    "{}  |  {}  |  +{}HP +{}ATK/Lv  |  {}",
+                    hero_full_name(hid, lang), role, spec.hp_per_lvl as i32, spec.dmg_per_lvl as i32, skills_txt
+                ),
+            };
+            let dfs = if compact { 10 } else { 14 };
+            let dw = font.measure_text(&detail, dfs);
+            font.draw_text(&detail, (sw - dw) / 2, info_y, dfs, Color::new(220, 236, 250, 245));
         }
 
         // Skip Ban button during BlueBan
         if self.step == DraftStep::BlueBan {
             let (sx, sy, sw_b, sh_b) = skip_ban_rect(sw, sh);
-            let focused = self.cursor == 3;
+            let focused = self.cursor == 10;
             d.draw_rectangle(
                 sx,
                 sy,
@@ -770,28 +777,31 @@ impl DraftState {
 
 fn draft_card_layout(sw: i32, sh: i32) -> (i32, i32, i32, i32, i32) {
     let compact = sw < 680 || sh < 420;
-    let card_w = if compact { 92 } else { 166 };
-    let card_h = if compact { 114 } else { 216 };
-    let gap = if compact { 8 } else { 18 };
-    let total_w = card_w * 3 + gap * 2;
+    let card_w = if compact { 58 } else { 104 };
+    let card_h = if compact { 74 } else { 112 };
+    let gap = if compact { 5 } else { 10 };
+    let total_w = card_w * 5 + gap * 4;
     let start_x = (sw - total_w) / 2;
-    let card_y = if compact { 58 } else { (sh - card_h) / 2 - 12 };
-    (card_w, card_h, gap, start_x, card_y)
+    let start_y = if compact { 44 } else { (sh - (card_h * 2 + gap)) / 2 - 22 };
+    (card_w, card_h, gap, start_x, start_y)
 }
 
 fn skip_ban_rect(sw: i32, sh: i32) -> (i32, i32, i32, i32) {
     let compact = sw < 680 || sh < 420;
-    let (_, card_h, _, _, card_y) = draft_card_layout(sw, sh);
-    let w = if compact { 108 } else { 156 };
-    let h = if compact { 22 } else { 32 };
-    ((sw - w) / 2, card_y + card_h + if compact { 10 } else { 18 }, w, h)
+    let (_, card_h, gap, _, start_y) = draft_card_layout(sw, sh);
+    let w = if compact { 104 } else { 156 };
+    let h = if compact { 20 } else { 30 };
+    ((sw - w) / 2, start_y + card_h * 2 + gap + if compact { 22 } else { 36 }, w, h)
 }
 
 fn hit_test_draft_cards(mouse: Vector2, sw: i32, sh: i32, include_skip: bool) -> Option<usize> {
-    let (card_w, card_h, gap, start_x, card_y) = draft_card_layout(sw, sh);
-    for idx in 0..3 {
-        let cx = start_x + idx as i32 * (card_w + gap);
-        let r = Rectangle::new(cx as f32, card_y as f32, card_w as f32, card_h as f32);
+    let (card_w, card_h, gap, start_x, start_y) = draft_card_layout(sw, sh);
+    for idx in 0..10 {
+        let col_i = (idx % 5) as i32;
+        let row_i = (idx / 5) as i32;
+        let cx = start_x + col_i * (card_w + gap);
+        let cy = start_y + row_i * (card_h + gap);
+        let r = Rectangle::new(cx as f32, cy as f32, card_w as f32, card_h as f32);
         if r.check_collision_point_rec(mouse) {
             return Some(idx);
         }
@@ -800,7 +810,7 @@ fn hit_test_draft_cards(mouse: Vector2, sw: i32, sh: i32, include_skip: bool) ->
         let (sx, sy, sw_b, sh_b) = skip_ban_rect(sw, sh);
         let r = Rectangle::new(sx as f32, sy as f32, sw_b as f32, sh_b as f32);
         if r.check_collision_point_rec(mouse) {
-            return Some(3);
+            return Some(10);
         }
     }
     None

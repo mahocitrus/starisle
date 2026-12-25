@@ -10,6 +10,7 @@ pub enum TargetId {
     Boss,
     Tower(usize),
     Core(usize),
+    Summon(usize),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -27,7 +28,7 @@ pub struct TargetCandidate {
 /// 2. Within the same tier (heroes vs non-heroes):
 ///    - Highest max_hp wins (max HP doubles as threat/aggro priority).
 ///    - Tie-breaker 1: closer distance.
-///    - Tie-breaker 2: lower current HP ratio.
+///    - Tie-breaker 2: lower current HP.
 pub fn select_best_target(
     origin: Vec2,
     range: f32,
@@ -78,11 +79,9 @@ fn compare_priority(
             Ordering::Less
         };
     }
-    // 3. Lower current HP ratio first.
-    let a_ratio = if a.max_hp > 0.0 { a.hp / a.max_hp } else { 1.0 };
-    let b_ratio = if b.max_hp > 0.0 { b.hp / b.max_hp } else { 1.0 };
-    if (a_ratio - b_ratio).abs() > 1e-4 {
-        return if a_ratio < b_ratio {
+    // 3. Lower current HP first.
+    if (a.hp - b.hp).abs() > 1e-3 {
+        return if a.hp < b.hp {
             Ordering::Greater
         } else {
             Ordering::Less

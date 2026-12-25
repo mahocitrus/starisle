@@ -1,33 +1,28 @@
-use crate::hero::{effective_skill_range, hero_spec, HeroId, SkillUpgradeState};
+use crate::hero::{
+    compute_hero_stats, effective_skill_cooldown, hero_spec, skill_max_charges, ComputedHeroStats,
+    HeroId, SkillUpgradeState,
+};
 use crate::input::{HeroCommand, UpgradeChoice};
-use crate::map::{Lane, MapLayout, Team};
+use crate::map::{CampKind, Lane, MapLayout, Team, WallRect};
 use crate::math::{SimRng, Vec2};
+use crate::skills::cast_hero_skill;
 use crate::targeting::{select_best_target, TargetCandidate, TargetId};
 
 pub const TICK_RATE: u32 = 60;
 pub const DT: f32 = 1.0 / 60.0;
-pub const MATCH_DURATION_TICKS: u32 = 15 * 60 * TICK_RATE;
-pub const BOSS_SPAWN_TICKS: [u32; 2] = [5 * 60 * TICK_RATE, 10 * 60 * TICK_RATE];
-pub const WAVE_INTERVAL_TICKS: u32 = 22 * TICK_RATE;
+pub const WAVE_INTERVAL_TICKS: u32 = 25 * TICK_RATE;
+pub const OUTER_TOWER_SHIELD_END_TICK: u32 = 270 * TICK_RATE; // 4:30
+pub const BOSS_STAGE_TICKS: [u32; 3] = [
+    5 * 60 * TICK_RATE,
+    9 * 60 * TICK_RATE,
+    12 * 60 * TICK_RATE + 30 * TICK_RATE,
+];
+pub const BOSS_FINALE_RESPAWN_TICKS: u32 = 3 * 60 * TICK_RATE; // 3:00 after Stage 3 death
 pub const MAX_TOTAL_SKILL_POINTS: u8 = 7;
+pub const MAX_LEVEL: u8 = 8;
 
-const LEVEL_XP: [f32; 6] = [0.0, 180.0, 420.0, 740.0, 1140.0, 1620.0];
-
-fn skill_cooldown_ticks_raw(id: HeroId, slot: usize, up: &SkillUpgradeState) -> u16 {
-    let mut cd = hero_spec(id).skills[slot].base_cooldown;
-    match (id, slot) {
-        (HeroId::Pan, 0) if up.has_t2(UpgradeChoice::Right) => cd *= 0.76,
-        (HeroId::Pan, 2) if up.has_t2(UpgradeChoice::Right) => cd *= 0.78,
-        (HeroId::Jing, 0) if up.has_t1(UpgradeChoice::Right) => cd *= 0.78,
-        (HeroId::Jing, 1) if up.has_t1(UpgradeChoice::Right) => cd *= 0.80,
-        (HeroId::Jing, 2) if up.has_t1(UpgradeChoice::Right) => cd *= 0.80,
-        (HeroId::Cen, 0) if up.has_t1(UpgradeChoice::Right) => cd *= 0.80,
-        (HeroId::Cen, 1) if up.has_t1(UpgradeChoice::Right) => cd *= 0.80,
-        (HeroId::Cen, 2) if up.has_t1(UpgradeChoice::Right) => cd *= 0.80,
-        _ => {}
-    }
-    (cd * TICK_RATE as f32).round().max(30.0) as u16
-}
+/// Cumulative XP thresholds for Lv.1 -> Lv.8 (7 skill points total).
+pub const LEVEL_XP: [f32; 8] = [0.0, 110.0, 350.0, 710.0, 1190.0, 1790.0, 2510.0, 3350.0];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MatchOutcome {
@@ -40,8 +35,8 @@ pub enum MatchOutcome {
 pub enum BannerKind {
     HeroSlain(HeroId),
     TowerDestroyed,
-    BossSpawned,
-    BossSlain,
+    BossSpawned(u8),
+    BossSlain(u8),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -53,6 +48,27 @@ pub enum VisualEvent {
     Banner { kind: BannerKind, team: Team },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TowerKind {
+    Outer,
+    Gate,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MinionKind {
+    Melee,
+    Ranged,
+    Cannon,
+    Siege,
+    EmpoweredSiege,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct TeamBossBuff {
+    pub tier: u8,
+    pub remaining_ticks: u16,
+}
+
 #[derive(Debug, Clone)]
 pub struct DashState {
     pub dir: Vec2,
@@ -61,11 +77,23 @@ pub struct DashState {
     pub hit_radius: f32,
     pub path_damage: f32,
     pub stop_on_hero: bool,
+    pub cc_immune: bool,
+    pub damage_reduction: f32,
     pub knockback: f32,
     pub knockup_ticks: u16,
+    pub root_on_pass_ticks: u16,
+    pub expose_debuff_ticks: u16,
+    pub pierce_dmg_ramp: f32,
     pub end_slow_radius: f32,
+    pub end_slow_ticks: u16,
+    pub end_slow_factor: f32,
     pub end_shockwave_damage: f32,
-    pub end_shield: f32,
+    pub end_knockup_radius: f32,
+    pub end_knockup_ticks: u16,
+    pub end_speed_boost_ticks: u16,
+    pub end_speed_boost_factor: f32,
+    pub blood_mirror_vamp: bool,
+    pub frenzy_on_hero_hit: bool,
     pub hit_targets: Vec<TargetId>,
 }
 
@@ -73,9 +101,9 @@ pub struct DashState {
 pub struct MirrorAnchor {
     pub pos: Vec2,
     pub remaining_ticks: u16,
-    pub explode_on_return: bool,
-    pub shield_on_return: bool,
-    pub slow_zone_on_return: bool,
+    pub detonate_on_swap: bool,
+    pub shield_on_swap: bool,
+    pub echo_s1: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -85,15 +113,22 @@ pub struct HeroEntity {
     pub id: HeroId,
     pub pos: Vec2,
     pub facing: Vec2,
+    pub stats: ComputedHeroStats,
     pub max_hp: f32,
     pub hp: f32,
     pub shield: f32,
     pub shield_ticks: u16,
-    pub shield_regen_pending: u16,
-    pub shield_break_explode: bool,
-    pub shield_speed_bonus: bool,
+    pub shield_break_explode_dmg: f32,
+    pub shield_break_knockback: f32,
+    pub shield_break_slow_factor: f32,
+    pub shield_thorns_dmg: f32,
+    pub shield_thorns_slow: bool,
+    pub shield_cc_immune: bool,
+    pub shield_sanctuary_ticks: u16,
     pub radius: f32,
     pub base_move_speed: f32,
+    pub attack_range: f32,
+    pub attack_damage: f32,
     pub alive: bool,
     pub respawn_ticks: u16,
     pub level: u8,
@@ -109,12 +144,40 @@ pub struct HeroEntity {
     pub slow_factor: f32,
     pub root_ticks: u16,
     pub knockup_ticks: u16,
+    pub cc_immune_ticks: u16,
     pub speed_boost_ticks: u16,
     pub speed_boost_factor: f32,
+    pub as_boost_ticks: u16,
+    pub as_boost_factor: f32,
+    pub damage_reduction: f32,
+    pub damage_reduction_ticks: u16,
+    pub vulnerable_ticks: u16,
+    pub vulnerable_mult: f32,
+    pub haste_zone_active: bool,
     pub dash: Option<DashState>,
     pub mirror: Option<MirrorAnchor>,
-    pub empowered_basic_aoe: bool,
-    pub empowered_zheguang_ticks: u16,
+    // Hero-specific mechanic states
+    pub return_dash_ticks: u16,
+    pub return_dash_origin: Vec2,
+    pub multi_shot_ticks: u16,
+    pub cen_arrow_stacks: u8,
+    pub frost_stacks: u8,
+    pub frost_decay_ticks: u16,
+    pub empowered_stride_ticks: u16,
+    pub empowered_stride_sweep: bool,
+    pub furnace_ticks: u16,
+    pub furnace_radius: f32,
+    pub furnace_dps: f32,
+    pub furnace_thorns: bool,
+    pub furnace_detonate: bool,
+    pub overdrive_ticks: u16,
+    pub overdrive_recast_detonate: bool,
+    // Jungle buffs & combat tracking
+    pub river_top_buff_ticks: u16,
+    pub river_bot_buff_ticks: u16,
+    pub out_of_combat_ticks: u16,
+    pub last_hit_by: Option<usize>,
+    pub last_hit_ticks: u16,
     pub current_target: Option<TargetId>,
     pub show_all_ranges: bool,
     pub kills: u16,
@@ -125,6 +188,8 @@ pub struct HeroEntity {
 impl HeroEntity {
     pub fn new(index: usize, team: Team, id: HeroId, pos: Vec2) -> Self {
         let spec = hero_spec(id);
+        let upgrades = [SkillUpgradeState::default(); 3];
+        let stats = compute_hero_stats(id, 1, &upgrades);
         let facing = match team {
             Team::Blue => Vec2::new(1.0, 0.0),
             Team::Red => Vec2::new(-1.0, 0.0),
@@ -135,41 +200,90 @@ impl HeroEntity {
             id,
             pos,
             facing,
-            max_hp: spec.max_hp,
-            hp: spec.max_hp,
+            stats,
+            max_hp: stats.max_hp,
+            hp: stats.max_hp,
             shield: 0.0,
             shield_ticks: 0,
-            shield_regen_pending: 0,
-            shield_break_explode: false,
-            shield_speed_bonus: false,
+            shield_break_explode_dmg: 0.0,
+            shield_break_knockback: 0.0,
+            shield_break_slow_factor: 1.0,
+            shield_thorns_dmg: 0.0,
+            shield_thorns_slow: false,
+            shield_cc_immune: false,
+            shield_sanctuary_ticks: 0,
             radius: spec.radius,
-            base_move_speed: spec.move_speed,
+            base_move_speed: stats.move_speed,
+            attack_range: stats.attack_range,
+            attack_damage: stats.attack_damage,
             alive: true,
             respawn_ticks: 0,
             level: 1,
             xp: 0.0,
             skill_points: 0,
             earned_skill_points: 0,
-            upgrades: [SkillUpgradeState::default(); 3],
+            upgrades,
             attack_cd_ticks: 0,
             skill_cd_ticks: [0; 3],
-            skill_charges: [1; 3],
+            // v2: Lv.0 skills start locked (0 charges until unlocked at Lv.1!)
+            skill_charges: [0; 3],
             skill_max_charges: [1; 3],
             slow_ticks: 0,
             slow_factor: 1.0,
             root_ticks: 0,
             knockup_ticks: 0,
+            cc_immune_ticks: 0,
             speed_boost_ticks: 0,
             speed_boost_factor: 1.0,
+            as_boost_ticks: 0,
+            as_boost_factor: 1.0,
+            damage_reduction: 0.0,
+            damage_reduction_ticks: 0,
+            vulnerable_ticks: 0,
+            vulnerable_mult: 1.0,
+            haste_zone_active: false,
             dash: None,
             mirror: None,
-            empowered_basic_aoe: false,
-            empowered_zheguang_ticks: 0,
+            return_dash_ticks: 0,
+            return_dash_origin: pos,
+            multi_shot_ticks: 0,
+            cen_arrow_stacks: 0,
+            frost_stacks: 0,
+            frost_decay_ticks: 0,
+            empowered_stride_ticks: 0,
+            empowered_stride_sweep: false,
+            furnace_ticks: 0,
+            furnace_radius: 170.0,
+            furnace_dps: 55.0,
+            furnace_thorns: false,
+            furnace_detonate: false,
+            overdrive_ticks: 0,
+            overdrive_recast_detonate: false,
+            river_top_buff_ticks: 0,
+            river_bot_buff_ticks: 0,
+            out_of_combat_ticks: 0,
+            last_hit_by: None,
+            last_hit_ticks: 0,
             current_target: None,
             show_all_ranges: false,
             kills: 0,
             deaths: 0,
             hit_flash_ticks: 0,
+        }
+    }
+
+    pub fn recompute_stats(&mut self) {
+        let old_max = self.max_hp;
+        let s = compute_hero_stats(self.id, self.level, &self.upgrades);
+        self.stats = s;
+        self.max_hp = s.max_hp;
+        self.base_move_speed = s.move_speed;
+        self.attack_range = s.attack_range;
+        self.attack_damage = s.attack_damage;
+        if self.alive && s.max_hp > old_max {
+            self.hp = (self.hp + (s.max_hp - old_max)).min(self.max_hp);
+        } else {
+            self.hp = self.hp.min(self.max_hp);
         }
     }
 
@@ -181,22 +295,55 @@ impl HeroEntity {
         ]
     }
 
+    pub fn is_cc_immune(&self) -> bool {
+        self.cc_immune_ticks > 0
+            || (self.shield > 0.0 && self.shield_cc_immune)
+            || self.dash.as_ref().map_or(false, |d| d.cc_immune)
+    }
+
     pub fn effective_move_speed(&self) -> f32 {
         let mut s = self.base_move_speed;
-        if self.slow_ticks > 0 {
+        if self.slow_ticks > 0 && !self.is_cc_immune() {
             s *= self.slow_factor;
         }
         if self.speed_boost_ticks > 0 {
             s *= self.speed_boost_factor;
         }
-        if self.shield > 0.0 && self.shield_speed_bonus {
-            s *= 1.18;
+        if self.river_top_buff_ticks > 0 {
+            s *= 1.15;
         }
         s
     }
 
+    pub fn effective_attack_cooldown_ticks(&self) -> u16 {
+        let mut cd = self.stats.attack_cooldown;
+        if self.as_boost_ticks > 0 {
+            cd /= self.as_boost_factor;
+        }
+        (cd * TICK_RATE as f32).round().max(12.0) as u16
+    }
+
+    pub fn effective_skill_cd_ticks(&self, slot: usize, boss_buff_tier: u8) -> u16 {
+        let mut extra_cdr = 0.0;
+        if self.river_bot_buff_ticks > 0 {
+            extra_cdr += 0.15;
+        }
+        if boss_buff_tier >= 3 {
+            extra_cdr += 0.20;
+        }
+        let cd_sec = effective_skill_cooldown(
+            self.id,
+            slot,
+            &self.upgrades[slot],
+            self.stats.cdr,
+            extra_cdr,
+        );
+        (cd_sec * TICK_RATE as f32).round().max(30.0) as u16
+    }
+
     pub fn grant_shield(&mut self, amount: f32, duration_ticks: u16) {
-        self.shield = self.shield.max(amount);
+        let scaled = amount * self.stats.heal_shield_power;
+        self.shield = self.shield.max(scaled);
         self.shield_ticks = self.shield_ticks.max(duration_ticks);
     }
 
@@ -207,14 +354,20 @@ impl HeroEntity {
         }
     }
 
+    /// Adds XP and immediately triggers passive per-level stat growth + skill point on each level-up.
     pub fn add_xp(&mut self, amount: f32) {
-        if self.level >= 6 {
+        if self.level >= MAX_LEVEL {
             return;
         }
         self.xp += amount;
-        while self.level < 6 && self.xp >= LEVEL_XP[self.level as usize] {
+        let mut leveled = false;
+        while self.level < MAX_LEVEL && self.xp >= LEVEL_XP[self.level as usize] {
             self.level += 1;
             self.grant_skill_point();
+            leveled = true;
+        }
+        if leveled {
+            self.recompute_stats();
         }
     }
 
@@ -222,18 +375,24 @@ impl HeroEntity {
         if slot >= 3 || self.skill_points == 0 {
             return false;
         }
+        let was_locked = !self.upgrades[slot].is_unlocked();
         if !self.upgrades[slot].apply(choice) {
             return false;
         }
         self.skill_points -= 1;
 
-        // Update max charges for 2-charge Tier-3 transformations (游阵 / 连退).
-        let grants_two_charges = (self.id == HeroId::Pan && slot == 2 && self.upgrades[2].has_t3(UpgradeChoice::Right))
-            || (self.id == HeroId::Cen && slot == 2 && self.upgrades[2].has_t3(UpgradeChoice::Right));
-        if grants_two_charges {
-            self.skill_max_charges[slot] = 2;
-            self.skill_charges[slot] = (self.skill_charges[slot] + 1).min(2);
+        let new_max = skill_max_charges(self.id, slot, &self.upgrades[slot]);
+        let old_max = self.skill_max_charges[slot];
+        self.skill_max_charges[slot] = new_max;
+        if was_locked {
+            // Unlocking Lv.1 immediately makes the skill ready to cast!
+            self.skill_charges[slot] = new_max;
+            self.skill_cd_ticks[slot] = 0;
+        } else if new_max > old_max {
+            self.skill_charges[slot] = (self.skill_charges[slot] + (new_max - old_max)).min(new_max);
         }
+
+        self.recompute_stats();
         true
     }
 }
@@ -242,51 +401,75 @@ impl HeroEntity {
 pub struct Minion {
     pub team: Team,
     pub lane: Lane,
+    pub kind: MinionKind,
     pub waypoint_idx: usize,
     pub pos: Vec2,
     pub max_hp: f32,
     pub hp: f32,
+    pub shield: f32,
     pub radius: f32,
+    pub attack_range: f32,
+    pub attack_damage: f32,
+    pub move_speed: f32,
+    pub xp_value: f32,
     pub attack_cd_ticks: u16,
-    pub slow_ticks: u16,
-    pub root_ticks: u16,
     pub alive: bool,
 }
 
 #[derive(Debug, Clone)]
-pub struct JungleCamp {
-    pub pos: Vec2,
-    pub home: Vec2,
-    pub max_hp: f32,
-    pub hp: f32,
-    pub radius: f32,
-    pub alive: bool,
-    pub respawn_ticks: u16,
-    pub attack_cd_ticks: u16,
-}
-
-#[derive(Debug, Clone)]
-pub struct BossEntity {
-    pub pos: Vec2,
-    pub max_hp: f32,
-    pub hp: f32,
-    pub radius: f32,
-    pub alive: bool,
-    pub spawn_count: u8,
-    pub attack_cd_ticks: u16,
-}
-
-#[derive(Debug, Clone)]
-pub struct Structure {
+pub struct Tower {
     pub team: Team,
-    pub lane: Option<Lane>, // None = Core
+    pub lane: Lane,
+    pub kind: TowerKind,
     pub pos: Vec2,
     pub max_hp: f32,
     pub hp: f32,
     pub radius: f32,
     pub attack_range: f32,
+    pub attack_damage: f32,
+    pub attack_cd_ticks: u16,
+    pub last_hero_target: Option<usize>,
+    pub ramp_stacks: u8,
+    pub alive: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct Core {
+    pub team: Team,
+    pub pos: Vec2,
+    pub max_hp: f32,
+    pub hp: f32,
+    pub radius: f32,
+    pub attack_range: f32,
+    pub attack_damage: f32,
     pub attack_cd_ticks: u16,
     pub alive: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct Camp {
+    pub pos: Vec2,
+    pub kind: CampKind,
+    pub home_team: Option<Team>,
+    pub max_hp: f32,
+    pub hp: f32,
+    pub radius: f32,
+    pub attack_damage: f32,
+    pub attack_cd_ticks: u16,
+    pub alive: bool,
+    pub respawn_ticks: u16,
+}
+
+#[derive(Debug, Clone)]
+pub struct Boss {
+    pub pos: Vec2,
+    pub stage: u8, // 1: First, 2: Resonance, 3: Finale
+    pub max_hp: f32,
+    pub hp: f32,
+    pub radius: f32,
+    pub attack_cd_ticks: u16,
+    pub alive: bool,
+    pub next_spawn_tick: u32,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -297,230 +480,373 @@ pub enum TelegraphShape {
 
 #[derive(Debug, Clone)]
 pub struct Telegraph {
-    pub owner_hero: usize,
+    pub owner: usize,
     pub team: Team,
     pub origin: Vec2,
     pub shape: TelegraphShape,
-    pub total_ticks: u16,
-    pub remaining_ticks: u16,
+    pub delay_ticks: u16,
+    pub total_delay_ticks: u16,
     pub damage: f32,
     pub slow_ticks: u16,
     pub slow_factor: f32,
     pub root_ticks: u16,
-    pub push_away: f32,
-    pub echo_radius: f32,
-    pub shield_on_hit: f32,
-    pub splash_on_hero_hit: bool,
-    pub spawn_slow_zone_ticks: u16,
+    pub knockup_ticks: u16,
+    pub knockback: f32,
+    pub pull_to_center: bool,
+    pub heal_per_hero_max_hp_pct: f32,
+    pub execute_missing_hp_scale: f32,
+    pub structure_mult: f32,
+    pub spawn_zone: Option<ZoneTemplate>,
+    pub spawn_wall_ticks: u16,
+    pub spawn_second_verdict: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ZoneTemplate {
+    pub kind: ZoneKind,
+    pub radius: f32,
+    pub duration_ticks: u16,
+    pub dps: f32,
+    pub slow_factor: f32,
+    pub dwell_root_limit: u16,
+    pub dwell_root_duration: u16,
 }
 
 #[derive(Debug, Clone)]
 pub struct Projectile {
-    pub owner_hero: usize,
+    pub owner: usize,
     pub team: Team,
     pub pos: Vec2,
     pub dir: Vec2,
     pub speed: f32,
     pub radius: f32,
     pub remaining_dist: f32,
+    pub traveled_dist: f32,
     pub damage: f32,
+    pub pierce_left: u8,
+    pub wall_pierce: bool,
+    pub hero_only: bool,
     pub slow_ticks: u16,
-    pub boomerang: bool,
-    pub returning: bool,
+    pub slow_factor: f32,
+    pub knockback: f32,
+    pub wall_slam_stun_ticks: u16,
+    pub wall_slam_bonus_dmg: f32,
+    pub hook_pull_target: bool,
+    pub hook_pull_self: bool,
+    pub hook_shield_amount: f32,
+    pub heal_allies_passed: f32,
+    pub distance_bonus_max: f32,
+    pub shatter_pct_max_hp: f32,
+    pub apply_frost_stack: bool,
+    pub cen_arrow_stack: bool,
+    pub spawn_laser_trail: bool,
     pub hit_targets: Vec<TargetId>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ZoneKind {
-    EnemySlow,
-    AllyShieldAura,
-    RootTrap { arm_ticks: u16, root_ticks: u16, bonus_damage: f32 },
+    Slow,
+    Damage,
+    Shield,
+    Windwall,
+    Blizzard,
+    InkPool,
+    Magma,
+    OilSlick,
 }
 
 #[derive(Debug, Clone)]
-pub struct GroundZone {
-    pub owner_hero: usize,
+pub struct Zone {
+    pub owner: usize,
     pub team: Team,
+    pub kind: ZoneKind,
     pub pos: Vec2,
     pub radius: f32,
     pub remaining_ticks: u16,
-    pub kind: ZoneKind,
+    pub dps: f32,
+    pub slow_factor: f32,
+    pub ally_ms_bonus: f32,
+    pub ally_haste: bool,
+    pub blocks_enemy_projectiles: bool,
+    pub follow_hero: Option<usize>,
+    pub dwell_root_limit: u16,
+    pub dwell_root_duration: u16,
+    pub dwell_timers: [u16; 6],
+    pub end_knockup: bool,
+    pub heal_per_sec: f32,
 }
 
 #[derive(Debug, Clone)]
-pub struct PendingFollowup {
-    pub owner_hero: usize,
-    pub delay_ticks: u16,
-    pub kind: FollowupKind,
+pub struct Trap {
+    pub owner: usize,
+    pub team: Team,
+    pub pos: Vec2,
+    pub radius: f32,
+    pub arm_ticks: u16,
+    pub remaining_ticks: u16,
+    pub damage: f32,
+    pub root_ticks: u16,
+    pub spawn_snare_field: bool,
+    pub shred_debuff: bool,
 }
 
-#[derive(Debug, Clone, Copy)]
-pub enum FollowupKind {
-    PanFanWave { wave_index: u8 },
-    JingSecondSlash,
-    EchoCircle { pos: Vec2, radius: f32, damage: f32 },
+#[derive(Debug, Clone)]
+pub struct TempWall {
+    pub owner: usize,
+    pub team: Team,
+    pub rect: WallRect,
+    pub center: Vec2,
+    pub remaining_ticks: u16,
+    pub corrosive: bool,
+    pub ally_gate: bool,
+    pub shatter_dmg: f32,
+    pub hit_cooldowns: [u16; 6],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SummonKind {
+    Turret,
+    BombBot,
+    MiniBot,
+}
+
+#[derive(Debug, Clone)]
+pub struct Summon {
+    pub owner: usize,
+    pub team: Team,
+    pub kind: SummonKind,
+    pub pos: Vec2,
+    pub max_hp: f32,
+    pub hp: f32,
+    pub radius: f32,
+    pub remaining_ticks: u16,
+    pub attack_cd_ticks: u16,
+    pub shot_count: u8,
+    pub range: f32,
+    pub damage: f32,
+    pub move_speed: f32,
+    pub beam_every_3rd: bool,
+    pub slow_on_hit: bool,
+    pub structure_mult: f32,
+    pub split_on_death: bool,
+    pub oil_slick_on_death: bool,
+    pub alive: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct Tether {
+    pub owner: usize,
+    pub team: Team,
+    pub target_hero: usize,
+    pub remaining_ticks: u16,
+    pub elapsed_ticks: u16,
+    pub max_range: f32,
+    pub dps: f32,
+    pub snap_root_and_burst: bool,
 }
 
 #[derive(Debug, Clone)]
 pub struct SimWorld {
-    pub tick: u32,
     pub map: MapLayout,
+    pub tick: u32,
+    pub wave_count: u32,
     pub rng: SimRng,
-    pub heroes: Vec<HeroEntity>,
+    pub outcome: MatchOutcome,
+    pub heroes: [HeroEntity; 6],
     pub minions: Vec<Minion>,
-    pub camps: Vec<JungleCamp>,
-    pub boss: BossEntity,
-    pub towers: Vec<Structure>, // 4 gate towers: [BlueTop, BlueBot, RedTop, RedBot]
-    pub cores: [Structure; 2],  // [BlueCore, RedCore]
+    pub towers: Vec<Tower>,
+    pub cores: [Core; 2],
+    pub camps: Vec<Camp>,
+    pub boss: Boss,
+    pub team_boss_buffs: [TeamBossBuff; 2],
     pub telegraphs: Vec<Telegraph>,
     pub projectiles: Vec<Projectile>,
-    pub zones: Vec<GroundZone>,
-    pub followups: Vec<PendingFollowup>,
+    pub zones: Vec<Zone>,
+    pub traps: Vec<Trap>,
+    pub temp_walls: Vec<TempWall>,
+    pub summons: Vec<Summon>,
+    pub tethers: Vec<Tether>,
     pub events: Vec<VisualEvent>,
-    pub outcome: MatchOutcome,
 }
 
 impl SimWorld {
-    pub fn new(blue_heroes: [HeroId; 3], red_heroes: [HeroId; 3], seed: u64) -> Self {
+    pub fn new(blue_team: [HeroId; 3], red_team: [HeroId; 3], seed: u64) -> Self {
         let map = MapLayout::default();
-        let mut heroes = Vec::with_capacity(6);
-        for (i, &hid) in blue_heroes.iter().enumerate() {
-            heroes.push(HeroEntity::new(i, Team::Blue, hid, map.hero_spawn_pos(Team::Blue, i)));
-        }
-        for (i, &hid) in red_heroes.iter().enumerate() {
-            heroes.push(HeroEntity::new(
-                3 + i,
-                Team::Red,
-                hid,
-                map.hero_spawn_pos(Team::Red, i),
-            ));
+        let heroes = [
+            HeroEntity::new(0, Team::Blue, blue_team[0], map.hero_spawn_pos(Team::Blue, 0)),
+            HeroEntity::new(1, Team::Blue, blue_team[1], map.hero_spawn_pos(Team::Blue, 1)),
+            HeroEntity::new(2, Team::Blue, blue_team[2], map.hero_spawn_pos(Team::Blue, 2)),
+            HeroEntity::new(3, Team::Red, red_team[0], map.hero_spawn_pos(Team::Red, 0)),
+            HeroEntity::new(4, Team::Red, red_team[1], map.hero_spawn_pos(Team::Red, 1)),
+            HeroEntity::new(5, Team::Red, red_team[2], map.hero_spawn_pos(Team::Red, 2)),
+        ];
+
+        // 8 Towers total: 2 Outer + 2 Gate per team.
+        let mut towers = Vec::with_capacity(8);
+        for team in [Team::Blue, Team::Red] {
+            for lane in [Lane::Top, Lane::Bottom] {
+                towers.push(Tower {
+                    team,
+                    lane,
+                    kind: TowerKind::Outer,
+                    pos: map.outer_tower_pos(team, lane),
+                    max_hp: 2400.0,
+                    hp: 2400.0,
+                    radius: 34.0,
+                    attack_range: 320.0,
+                    attack_damage: 135.0,
+                    attack_cd_ticks: 0,
+                    last_hero_target: None,
+                    ramp_stacks: 0,
+                    alive: true,
+                });
+                towers.push(Tower {
+                    team,
+                    lane,
+                    kind: TowerKind::Gate,
+                    pos: map.gate_tower_pos(team, lane),
+                    max_hp: 3000.0,
+                    hp: 3000.0,
+                    radius: 38.0,
+                    attack_range: 340.0,
+                    attack_damage: 160.0,
+                    attack_cd_ticks: 0,
+                    last_hero_target: None,
+                    ramp_stacks: 0,
+                    alive: true,
+                });
+            }
         }
 
-        let camps = map
-            .camp_positions()
-            .into_iter()
-            .map(|p| JungleCamp {
-                pos: p,
-                home: p,
-                max_hp: 700.0,
-                hp: 700.0,
-                radius: 24.0,
-                alive: true,
-                respawn_ticks: 0,
+        let cores = [
+            Core {
+                team: Team::Blue,
+                pos: map.core_pos(Team::Blue),
+                max_hp: 4200.0,
+                hp: 4200.0,
+                radius: 48.0,
+                attack_range: 320.0,
+                attack_damage: 140.0,
                 attack_cd_ticks: 0,
+                alive: true,
+            },
+            Core {
+                team: Team::Red,
+                pos: map.core_pos(Team::Red),
+                max_hp: 4200.0,
+                hp: 4200.0,
+                radius: 48.0,
+                attack_range: 320.0,
+                attack_damage: 140.0,
+                attack_cd_ticks: 0,
+                alive: true,
+            },
+        ];
+
+        let camp_spawns = map.camp_spawns();
+        let camps = camp_spawns
+            .iter()
+            .map(|c| {
+                let (hp, dmg, init_respawn) = match c.kind {
+                    CampKind::StoneGolem => (620.0, 34.0, (25 * TICK_RATE) as u16),
+                    CampKind::RiverSpiritTop | CampKind::RiverSpiritBot => {
+                        (960.0, 48.0, (75 * TICK_RATE) as u16)
+                    }
+                };
+                Camp {
+                    pos: c.pos,
+                    kind: c.kind,
+                    home_team: c.home_team,
+                    max_hp: hp,
+                    hp,
+                    radius: 26.0,
+                    attack_damage: dmg,
+                    attack_cd_ticks: 0,
+                    alive: false,
+                    respawn_ticks: init_respawn,
+                }
             })
             .collect();
 
-        let boss = BossEntity {
+        let boss = Boss {
             pos: map.boss_pos(),
-            max_hp: 3400.0,
-            hp: 0.0,
-            radius: 36.0,
-            alive: false,
-            spawn_count: 0,
+            stage: 1,
+            max_hp: 3600.0,
+            hp: 3600.0,
+            radius: 40.0,
             attack_cd_ticks: 0,
+            alive: false,
+            next_spawn_tick: BOSS_STAGE_TICKS[0],
         };
 
-        let towers = vec![
-            Structure {
-                team: Team::Blue,
-                lane: Some(Lane::Top),
-                pos: map.gate_tower_pos(Team::Blue, Lane::Top),
-                max_hp: 2600.0,
-                hp: 2600.0,
-                radius: 34.0,
-                attack_range: 320.0,
-                attack_cd_ticks: 0,
-                alive: true,
-            },
-            Structure {
-                team: Team::Blue,
-                lane: Some(Lane::Bottom),
-                pos: map.gate_tower_pos(Team::Blue, Lane::Bottom),
-                max_hp: 2600.0,
-                hp: 2600.0,
-                radius: 34.0,
-                attack_range: 320.0,
-                attack_cd_ticks: 0,
-                alive: true,
-            },
-            Structure {
-                team: Team::Red,
-                lane: Some(Lane::Top),
-                pos: map.gate_tower_pos(Team::Red, Lane::Top),
-                max_hp: 2600.0,
-                hp: 2600.0,
-                radius: 34.0,
-                attack_range: 320.0,
-                attack_cd_ticks: 0,
-                alive: true,
-            },
-            Structure {
-                team: Team::Red,
-                lane: Some(Lane::Bottom),
-                pos: map.gate_tower_pos(Team::Red, Lane::Bottom),
-                max_hp: 2600.0,
-                hp: 2600.0,
-                radius: 34.0,
-                attack_range: 320.0,
-                attack_cd_ticks: 0,
-                alive: true,
-            },
-        ];
-
-        let cores = [
-            Structure {
-                team: Team::Blue,
-                lane: None,
-                pos: map.core_pos(Team::Blue),
-                max_hp: 4000.0,
-                hp: 4000.0,
-                radius: 46.0,
-                attack_range: 340.0,
-                attack_cd_ticks: 0,
-                alive: true,
-            },
-            Structure {
-                team: Team::Red,
-                lane: None,
-                pos: map.core_pos(Team::Red),
-                max_hp: 4000.0,
-                hp: 4000.0,
-                radius: 46.0,
-                attack_range: 340.0,
-                attack_cd_ticks: 0,
-                alive: true,
-            },
-        ];
-
         Self {
-            tick: 0,
             map,
+            tick: 0,
+            wave_count: 0,
             rng: SimRng::new(seed),
+            outcome: MatchOutcome::Ongoing,
             heroes,
-            minions: Vec::with_capacity(48),
-            camps,
-            boss,
+            minions: Vec::with_capacity(96),
             towers,
             cores,
+            camps,
+            boss,
+            team_boss_buffs: [TeamBossBuff::default(); 2],
             telegraphs: Vec::with_capacity(32),
-            projectiles: Vec::with_capacity(32),
+            projectiles: Vec::with_capacity(64),
             zones: Vec::with_capacity(24),
-            followups: Vec::with_capacity(16),
-            events: Vec::with_capacity(32),
-            outcome: MatchOutcome::Ongoing,
+            traps: Vec::with_capacity(16),
+            temp_walls: Vec::with_capacity(12),
+            summons: Vec::with_capacity(24),
+            tethers: Vec::with_capacity(12),
+            events: Vec::with_capacity(64),
+        }
+    }
+
+    pub fn gate_towers_alive(&self, team: Team) -> usize {
+        self.towers
+            .iter()
+            .filter(|t| t.team == team && t.kind == TowerKind::Gate && t.alive)
+            .count()
+    }
+
+    /// Core is invulnerable while both Gate Towers stand, unlocks with 30% DR when 1 falls, 0% DR when both fall.
+    pub fn core_damage_multiplier(&self, team: Team) -> f32 {
+        match self.gate_towers_alive(team) {
+            0 => 1.0,
+            1 => 0.70,
+            _ => 0.0,
         }
     }
 
     pub fn is_core_vulnerable(&self, team: Team) -> bool {
-        !self.towers.iter().any(|t| t.team == team && t.alive)
+        self.gate_towers_alive(team) < 2
     }
 
-    pub fn enemy_candidates(&self, team: Team) -> Vec<TargetCandidate> {
-        let mut list = Vec::with_capacity(24);
+    pub fn average_hero_level(&self) -> f32 {
+        let sum: u32 = self.heroes.iter().map(|h| h.level as u32).sum();
+        sum as f32 / 6.0
+    }
+
+    pub fn respawn_duration_ticks(&self) -> u16 {
+        let sec = self.tick / TICK_RATE;
+        let respawn_sec = if sec < 240 {
+            6.0 + (sec as f32 / 240.0) * 4.0
+        } else if sec < 540 {
+            12.0 + ((sec - 240) as f32 / 300.0) * 8.0
+        } else if sec < 720 {
+            22.0 + ((sec - 540) as f32 / 180.0) * 8.0
+        } else {
+            (34.0 + ((sec - 720) as f32 / 180.0) * 8.0).min(42.0)
+        };
+        (respawn_sec * TICK_RATE as f32).round() as u16
+    }
+
+    pub fn enemy_candidates(&self, my_team: Team) -> Vec<TargetCandidate> {
+        let mut out = Vec::with_capacity(32);
         for h in &self.heroes {
-            if h.alive && h.team != team {
-                list.push(TargetCandidate {
+            if h.alive && h.team != my_team {
+                out.push(TargetCandidate {
                     id: TargetId::Hero(h.index),
                     is_hero: true,
                     pos: h.pos,
@@ -530,9 +856,21 @@ impl SimWorld {
                 });
             }
         }
+        for (i, s) in self.summons.iter().enumerate() {
+            if s.alive && s.team != my_team {
+                out.push(TargetCandidate {
+                    id: TargetId::Summon(i),
+                    is_hero: false,
+                    pos: s.pos,
+                    max_hp: s.max_hp,
+                    hp: s.hp,
+                    radius: s.radius,
+                });
+            }
+        }
         for (i, m) in self.minions.iter().enumerate() {
-            if m.alive && m.team != team {
-                list.push(TargetCandidate {
+            if m.alive && m.team != my_team {
+                out.push(TargetCandidate {
                     id: TargetId::Minion(i),
                     is_hero: false,
                     pos: m.pos,
@@ -544,7 +882,7 @@ impl SimWorld {
         }
         for (i, c) in self.camps.iter().enumerate() {
             if c.alive {
-                list.push(TargetCandidate {
+                out.push(TargetCandidate {
                     id: TargetId::Camp(i),
                     is_hero: false,
                     pos: c.pos,
@@ -555,7 +893,7 @@ impl SimWorld {
             }
         }
         if self.boss.alive {
-            list.push(TargetCandidate {
+            out.push(TargetCandidate {
                 id: TargetId::Boss,
                 is_hero: false,
                 pos: self.boss.pos,
@@ -565,8 +903,8 @@ impl SimWorld {
             });
         }
         for (i, t) in self.towers.iter().enumerate() {
-            if t.alive && t.team != team {
-                list.push(TargetCandidate {
+            if t.alive && t.team != my_team {
+                out.push(TargetCandidate {
                     id: TargetId::Tower(i),
                     is_hero: false,
                     pos: t.pos,
@@ -576,19 +914,46 @@ impl SimWorld {
                 });
             }
         }
-        let enemy_core_idx = team.enemy().index();
-        let core = &self.cores[enemy_core_idx];
-        if core.alive && self.is_core_vulnerable(team.enemy()) {
-            list.push(TargetCandidate {
-                id: TargetId::Core(enemy_core_idx),
+        let enemy_core = &self.cores[my_team.enemy().index()];
+        if enemy_core.alive && self.is_core_vulnerable(my_team.enemy()) {
+            out.push(TargetCandidate {
+                id: TargetId::Core(my_team.enemy().index()),
                 is_hero: false,
-                pos: core.pos,
-                max_hp: core.max_hp,
-                hp: core.hp,
-                radius: core.radius,
+                pos: enemy_core.pos,
+                max_hp: enemy_core.max_hp,
+                hp: enemy_core.hp,
+                radius: enemy_core.radius,
             });
         }
-        list
+        out
+    }
+
+    pub fn resolve_entity_pos(&self, pos: Vec2, radius: f32, team: Team) -> (Vec2, bool) {
+        let (mut p, mut hit) = self.map.resolve_position(pos, radius);
+        for w in &self.temp_walls {
+            if w.ally_gate && w.team == team {
+                continue;
+            }
+            let (np, h) = w.rect.push_circle_out(p, radius);
+            p = np;
+            hit |= h;
+        }
+        (p, hit)
+    }
+
+    pub fn hits_any_wall(&self, pos: Vec2, radius: f32, team: Team) -> bool {
+        if self.map.hits_wall(pos, radius) {
+            return true;
+        }
+        for w in &self.temp_walls {
+            if w.ally_gate && w.team == team {
+                continue;
+            }
+            if w.rect.intersects_circle(pos, radius) {
+                return true;
+            }
+        }
+        false
     }
 
     pub fn step(&mut self, commands: &[HeroCommand; 6]) {
@@ -598,76 +963,158 @@ impl SimWorld {
         }
         self.tick += 1;
 
-        // 1. Spawns (minion waves & 5:00 / 10:00 central Boss).
-        if self.tick == 60 || (self.tick > 60 && (self.tick - 60) % WAVE_INTERVAL_TICKS == 0) {
-            self.spawn_minion_waves();
-        }
-        for &spawn_t in &BOSS_SPAWN_TICKS {
-            if self.tick == spawn_t && !self.boss.alive {
-                self.boss.alive = true;
-                self.boss.hp = self.boss.max_hp;
-                self.boss.spawn_count += 1;
-                self.events.push(VisualEvent::Banner {
-                    kind: BannerKind::BossSpawned,
-                    team: Team::Blue,
-                });
-            }
-        }
-
-        // 2. Passive XP trickle so 15:00 matches cleanly reach Lv 6 even in quiet lanes.
-        if self.tick % TICK_RATE == 0 {
-            for h in &mut self.heroes {
-                if h.alive {
-                    h.add_xp(2.2);
+        // Tick team Boss buffs
+        for b in &mut self.team_boss_buffs {
+            if b.remaining_ticks > 0 {
+                b.remaining_ticks -= 1;
+                if b.remaining_ticks == 0 {
+                    b.tier = 0;
                 }
             }
         }
 
-        // 3. Process hero timers, upgrades, movement, dashes, attacks, and skills.
-        for i in 0..self.heroes.len() {
-            self.step_hero(i, commands[i]);
+        // First wave spawns at 0:05 (300 ticks), then every 25s
+        if self.tick == 5 * TICK_RATE || (self.tick > 5 * TICK_RATE && (self.tick - 5 * TICK_RATE) % WAVE_INTERVAL_TICKS == 0) {
+            self.spawn_minion_wave();
         }
 
-        // 4. Process pending follow-up skill phases, telegraphs, projectiles, and ground zones.
-        self.step_followups();
-        self.step_telegraphs();
-        self.step_projectiles();
-        self.step_zones();
-
-        // 5. Process minions, jungle camps, boss, towers, and cores.
-        self.step_minions();
-        self.step_camps_and_boss();
-        self.step_structures();
-
-        // 6. Clean up dead minions periodically.
-        if self.tick % 60 == 0 {
-            self.minions.retain(|m| m.alive);
+        // Escalating Central Boss spawn check
+        if !self.boss.alive && self.tick >= self.boss.next_spawn_tick {
+            self.spawn_boss();
         }
 
-        // 7. Check victory or 15:00 timeout tiebreaker.
-        self.check_outcome();
+        // Camp spawn/respawn
+        for c in &mut self.camps {
+            if !c.alive {
+                if c.respawn_ticks > 0 {
+                    c.respawn_ticks -= 1;
+                }
+                if c.respawn_ticks == 0 {
+                    c.alive = true;
+                    c.hp = c.max_hp;
+                }
+            }
+        }
+
+        // Hero updates
+        for i in 0..6 {
+            self.update_hero(i, commands[i]);
+        }
+
+        self.update_tethers();
+        self.update_telegraphs();
+        self.update_projectiles();
+        self.update_zones();
+        self.update_traps();
+        self.update_temp_walls();
+        self.update_summons();
+        self.update_minions();
+        self.update_towers_and_cores();
+        self.update_camps_and_boss();
+
+        // Check victory (Core destruction only — no 15-minute hard cutoff!)
+        if !self.cores[Team::Blue.index()].alive {
+            self.outcome = MatchOutcome::Winner(Team::Red);
+        } else if !self.cores[Team::Red.index()].alive {
+            self.outcome = MatchOutcome::Winner(Team::Blue);
+        }
     }
 
-    fn spawn_minion_waves(&mut self) {
+    fn spawn_boss(&mut self) {
+        let stage = if self.tick >= BOSS_STAGE_TICKS[2] {
+            3
+        } else if self.tick >= BOSS_STAGE_TICKS[1] {
+            2
+        } else {
+            1
+        };
+        self.boss.stage = stage;
+        self.boss.max_hp = match stage {
+            1 => 3600.0,
+            2 => 5200.0,
+            _ => 6800.0,
+        };
+        self.boss.hp = self.boss.max_hp;
+        self.boss.alive = true;
+        self.events.push(VisualEvent::Banner {
+            kind: BannerKind::BossSpawned(stage),
+            team: Team::Blue,
+        });
+    }
+
+    fn spawn_minion_wave(&mut self) {
+        self.wave_count += 1;
+        let sec = self.tick / TICK_RATE;
+        let late_scale = if sec > 720 {
+            1.0 + ((sec - 720) as f32 / 60.0) * 0.08
+        } else {
+            1.0
+        };
+
         for team in [Team::Blue, Team::Red] {
+            let spawn_base = self.map.core_pos(team);
+            let dir_x = if team == Team::Blue { 1.0 } else { -1.0 };
             for lane in [Lane::Top, Lane::Bottom] {
-                let spawn = self.map.gate_tower_pos(team, lane);
+                let dy = if lane == Lane::Top { -44.0 } else { 44.0 };
+                let base_pos = Vec2::new(spawn_base.x + dir_x * 65.0, spawn_base.y + dy);
+
+                // 2 Melee + 1 Ranged
                 for k in 0..2 {
-                    let offset = Vec2::new(
-                        if team == Team::Blue { 36.0 + k as f32 * 24.0 } else { -36.0 - k as f32 * 24.0 },
-                        (k as f32 - 0.5) * 18.0,
-                    );
                     self.minions.push(Minion {
                         team,
                         lane,
-                        waypoint_idx: 1,
-                        pos: spawn.add(offset),
-                        max_hp: 420.0,
-                        hp: 420.0,
-                        radius: 13.0,
+                        kind: MinionKind::Melee,
+                        waypoint_idx: 0,
+                        pos: Vec2::new(base_pos.x + dir_x * (k as f32 * 22.0), base_pos.y + (k as f32 - 0.5) * 14.0),
+                        max_hp: 420.0 * late_scale,
+                        hp: 420.0 * late_scale,
+                        shield: 0.0,
+                        radius: 14.0,
+                        attack_range: 62.0,
+                        attack_damage: 26.0 * late_scale,
+                        move_speed: 138.0,
+                        xp_value: 35.0,
                         attack_cd_ticks: 0,
-                        slow_ticks: 0,
-                        root_ticks: 0,
+                        alive: true,
+                    });
+                }
+                self.minions.push(Minion {
+                    team,
+                    lane,
+                    kind: MinionKind::Ranged,
+                    waypoint_idx: 0,
+                    pos: Vec2::new(base_pos.x - dir_x * 24.0, base_pos.y),
+                    max_hp: 290.0 * late_scale,
+                    hp: 290.0 * late_scale,
+                    shield: 0.0,
+                    radius: 13.0,
+                    attack_range: 195.0,
+                    attack_damage: 34.0 * late_scale,
+                    move_speed: 138.0,
+                    xp_value: 45.0,
+                    attack_cd_ticks: 0,
+                    alive: true,
+                });
+
+                // 6:00-8:59: Cannon every 2nd wave; 9:00+: Siege every wave
+                if sec >= 540 {
+                    self.spawn_siege_minion(team, lane, false, late_scale);
+                } else if sec >= 360 && self.wave_count % 2 == 0 {
+                    self.minions.push(Minion {
+                        team,
+                        lane,
+                        kind: MinionKind::Cannon,
+                        waypoint_idx: 0,
+                        pos: Vec2::new(base_pos.x - dir_x * 46.0, base_pos.y),
+                        max_hp: 640.0 * late_scale,
+                        hp: 640.0 * late_scale,
+                        shield: 0.0,
+                        radius: 17.0,
+                        attack_range: 245.0,
+                        attack_damage: 54.0 * late_scale,
+                        move_speed: 134.0,
+                        xp_value: 65.0,
+                        attack_cd_ticks: 0,
                         alive: true,
                     });
                 }
@@ -675,149 +1122,306 @@ impl SimWorld {
         }
     }
 
-    fn step_hero(&mut self, i: usize, cmd: HeroCommand) {
-        // Handle respawn.
+    pub fn spawn_siege_minion(&mut self, team: Team, lane: Lane, empowered: bool, scale: f32) {
+        let spawn_base = self.map.core_pos(team);
+        let dir_x = if team == Team::Blue { 1.0 } else { -1.0 };
+        let dy = if lane == Lane::Top { -44.0 } else { 44.0 };
+        let mult = if empowered { 1.35 } else { 1.0 };
+        self.minions.push(Minion {
+            team,
+            lane,
+            kind: if empowered { MinionKind::EmpoweredSiege } else { MinionKind::Siege },
+            waypoint_idx: 0,
+            pos: Vec2::new(spawn_base.x + dir_x * 30.0, spawn_base.y + dy),
+            max_hp: 1080.0 * scale * mult,
+            hp: 1080.0 * scale * mult,
+            shield: if empowered { 260.0 } else { 0.0 },
+            radius: 20.0,
+            attack_range: 260.0,
+            attack_damage: 78.0 * scale * mult,
+            move_speed: 134.0,
+            xp_value: 90.0,
+            attack_cd_ticks: 0,
+            alive: true,
+        });
+    }
+
+    fn update_hero(&mut self, i: usize, cmd: HeroCommand) {
+        let team = self.heroes[i].team;
+        let boss_tier = self.team_boss_buffs[team.index()].tier;
+
         if !self.heroes[i].alive {
             if self.heroes[i].respawn_ticks > 0 {
                 self.heroes[i].respawn_ticks -= 1;
             }
             if self.heroes[i].respawn_ticks == 0 {
-                let team = self.heroes[i].team;
-                let slot = i % 3;
-                let spawn = self.map.hero_spawn_pos(team, slot);
+                let spawn = self.map.hero_spawn_pos(team, i % 3);
                 let h = &mut self.heroes[i];
                 h.alive = true;
+                h.pos = spawn;
                 h.hp = h.max_hp;
                 h.shield = 0.0;
-                h.pos = spawn;
-                h.dash = None;
-                h.mirror = None;
+                h.shield_ticks = 0;
                 h.slow_ticks = 0;
                 h.root_ticks = 0;
                 h.knockup_ticks = 0;
+                h.dash = None;
+                h.mirror = None;
+                h.furnace_ticks = 0;
+                h.overdrive_ticks = 0;
+                h.frost_stacks = 0;
             }
             return;
         }
 
-        // Apply upgrade command (non-pausing, never changes max_hp).
+        // Apply upgrade command first (never pauses)
         if let Some((slot, choice)) = cmd.upgrade_skill {
             self.heroes[i].apply_upgrade(slot, choice);
         }
 
-        // Tick down cooldowns, charges, and statuses.
-        let mut trigger_shield_break_explode = false;
-        let hero_pos;
-        let hero_team;
+        // Tick timers & cooldowns
+        let mut shield_expired_explode: Option<(Vec2, f32, f32, f32)> = None;
+        let mut sanctuary_heal_pos: Option<Vec2> = None;
+        let mut furnace_tick_info: Option<(Vec2, f32, f32, bool)> = None;
+
         {
             let h = &mut self.heroes[i];
             h.show_all_ranges = cmd.show_all_ranges;
-            h.attack_cd_ticks = h.attack_cd_ticks.saturating_sub(1);
-            h.hit_flash_ticks = h.hit_flash_ticks.saturating_sub(1);
-            h.slow_ticks = h.slow_ticks.saturating_sub(1);
-            h.root_ticks = h.root_ticks.saturating_sub(1);
-            h.knockup_ticks = h.knockup_ticks.saturating_sub(1);
-            h.speed_boost_ticks = h.speed_boost_ticks.saturating_sub(1);
-            h.empowered_zheguang_ticks = h.empowered_zheguang_ticks.saturating_sub(1);
+            h.out_of_combat_ticks = h.out_of_combat_ticks.saturating_add(1);
+            if h.hit_flash_ticks > 0 { h.hit_flash_ticks -= 1; }
+            if h.last_hit_ticks > 0 {
+                h.last_hit_ticks -= 1;
+                if h.last_hit_ticks == 0 { h.last_hit_by = None; }
+            }
+            if h.attack_cd_ticks > 0 { h.attack_cd_ticks -= 1; }
+            if h.slow_ticks > 0 { h.slow_ticks -= 1; }
+            if h.root_ticks > 0 { h.root_ticks -= 1; }
+            if h.knockup_ticks > 0 { h.knockup_ticks -= 1; }
+            if h.cc_immune_ticks > 0 { h.cc_immune_ticks -= 1; }
+            if h.speed_boost_ticks > 0 { h.speed_boost_ticks -= 1; }
+            if h.as_boost_ticks > 0 { h.as_boost_ticks -= 1; }
+            if h.damage_reduction_ticks > 0 {
+                h.damage_reduction_ticks -= 1;
+                if h.damage_reduction_ticks == 0 { h.damage_reduction = 0.0; }
+            }
+            if h.vulnerable_ticks > 0 {
+                h.vulnerable_ticks -= 1;
+                if h.vulnerable_ticks == 0 { h.vulnerable_mult = 1.0; }
+            }
+            if h.return_dash_ticks > 0 { h.return_dash_ticks -= 1; }
+            if h.multi_shot_ticks > 0 { h.multi_shot_ticks -= 1; }
+            if h.empowered_stride_ticks > 0 { h.empowered_stride_ticks -= 1; }
+            if h.river_top_buff_ticks > 0 { h.river_top_buff_ticks -= 1; }
+            if h.river_bot_buff_ticks > 0 { h.river_bot_buff_ticks -= 1; }
+            if h.overdrive_ticks > 0 {
+                h.overdrive_ticks -= 1;
+                if h.overdrive_ticks == 0 { h.overdrive_recast_detonate = false; }
+            }
+            if h.frost_decay_ticks > 0 {
+                h.frost_decay_ticks -= 1;
+                if h.frost_decay_ticks == 0 { h.frost_stacks = 0; }
+            }
+            if let Some(m) = &mut h.mirror {
+                if m.remaining_ticks > 0 { m.remaining_ticks -= 1; }
+                if m.remaining_ticks == 0 { h.mirror = None; }
+            }
 
-            for s in 0..3 {
-                if h.skill_cd_ticks[s] > 0 {
-                    h.skill_cd_ticks[s] -= 1;
-                    if h.skill_cd_ticks[s] == 0 && h.skill_charges[s] < h.skill_max_charges[s] {
-                        h.skill_charges[s] += 1;
-                        if h.skill_charges[s] < h.skill_max_charges[s] {
-                            let cd = skill_cooldown_ticks_raw(h.id, s, &h.upgrades[s]);
-                            h.skill_cd_ticks[s] = cd;
+            // Skill recharge (accelerated if inside Lan's Overdrive wind zone)
+            let cd_step: u16 = if h.haste_zone_active && self.tick % 4 == 0 { 2 } else { 1 };
+            h.haste_zone_active = false;
+            for slot in 0..3 {
+                if !h.upgrades[slot].is_unlocked() {
+                    h.skill_charges[slot] = 0;
+                    h.skill_cd_ticks[slot] = 0;
+                    continue;
+                }
+                if h.skill_charges[slot] < h.skill_max_charges[slot] {
+                    if h.skill_cd_ticks[slot] > cd_step {
+                        h.skill_cd_ticks[slot] -= cd_step;
+                    } else {
+                        h.skill_charges[slot] += 1;
+                        if h.skill_charges[slot] < h.skill_max_charges[slot] {
+                            h.skill_cd_ticks[slot] = h.effective_skill_cd_ticks(slot, boss_tier);
+                        } else {
+                            h.skill_cd_ticks[slot] = 0;
                         }
                     }
                 }
             }
 
+            // Shield expiration & Sanctuary aura
             if h.shield_ticks > 0 {
                 h.shield_ticks -= 1;
-                if h.shield_ticks == 0 && h.shield > 0.0 {
+                if h.shield_sanctuary_ticks > 0 {
+                    h.shield_sanctuary_ticks -= 1;
+                    if self.tick % 30 == 0 {
+                        sanctuary_heal_pos = Some(h.pos);
+                    }
+                }
+                if h.shield_ticks == 0 {
+                    if h.shield_break_explode_dmg > 0.0 {
+                        shield_expired_explode = Some((
+                            h.pos,
+                            h.shield_break_explode_dmg,
+                            h.shield_break_knockback,
+                            h.shield_break_slow_factor,
+                        ));
+                    }
                     h.shield = 0.0;
-                    if h.shield_break_explode {
-                        trigger_shield_break_explode = true;
-                        h.shield_break_explode = false;
+                    h.shield_break_explode_dmg = 0.0;
+                    h.shield_break_knockback = 0.0;
+                    h.shield_break_slow_factor = 1.0;
+                    h.shield_thorns_dmg = 0.0;
+                    h.shield_thorns_slow = false;
+                    h.shield_cc_immune = false;
+                }
+            }
+
+            // Jin S2 Furnace aura
+            if h.furnace_ticks > 0 {
+                h.furnace_ticks -= 1;
+                let ended = h.furnace_ticks == 0 && h.furnace_detonate;
+                if self.tick % 15 == 0 || ended {
+                    furnace_tick_info = Some((h.pos, h.furnace_radius, h.furnace_dps, ended));
+                }
+                if h.furnace_ticks == 0 {
+                    h.furnace_thorns = false;
+                    h.furnace_detonate = false;
+                }
+            }
+
+            // Passive HP regen + fountain regen + out-of-combat river/boss regen
+            let mut regen_per_sec = h.stats.hp_regen;
+            if h.out_of_combat_ticks > 180 {
+                if h.river_top_buff_ticks > 0 {
+                    regen_per_sec += h.max_hp * 0.03;
+                }
+                if boss_tier >= 2 {
+                    regen_per_sec += h.max_hp * 0.04;
+                }
+            }
+            if h.pos.dist(self.map.fountain_pos(team)) < 185.0 {
+                regen_per_sec += h.max_hp * 0.16;
+            }
+            h.hp = (h.hp + regen_per_sec * DT).min(h.max_hp);
+        }
+
+        if let Some((pos, dmg, kb, slow_f)) = shield_expired_explode {
+            self.trigger_shield_explosion(i, team, pos, dmg, kb, slow_f);
+        }
+        if let Some(pos) = sanctuary_heal_pos {
+            self.heal_allies_in_radius(i, team, pos, 220.0, 22.5, false);
+        }
+        if let Some((pos, radius, dps, ended)) = furnace_tick_info {
+            let candidates = self.enemy_candidates(team);
+            for c in candidates {
+                if c.pos.dist(pos) <= radius + c.radius {
+                    self.apply_damage(Some(i), c.id, dps * 0.25);
+                    if ended {
+                        self.apply_damage(Some(i), c.id, 210.0 * self.heroes[i].stats.skill_dmg_mult);
                     }
                 }
             }
-            if h.shield_regen_pending > 0 {
-                h.shield_regen_pending -= 1;
-                if h.shield_regen_pending == 0 {
-                    h.grant_shield(140.0, 120);
-                }
+            if ended {
+                self.events.push(VisualEvent::Explosion { pos, radius: radius + 30.0, team });
             }
-
-            if let Some(m) = &mut h.mirror {
-                m.remaining_ticks = m.remaining_ticks.saturating_sub(1);
-                if m.remaining_ticks == 0 {
-                    h.mirror = None;
-                }
-            }
-
-            // Fountain healing when near own fountain.
-            let fountain = self.map.fountain_pos(h.team);
-            if h.pos.dist_sq(fountain) < 130.0 * 130.0 {
-                h.hp = (h.hp + h.max_hp * 0.14 * DT).min(h.max_hp);
-            }
-
-            hero_pos = h.pos;
-            hero_team = h.team;
         }
 
-        if trigger_shield_break_explode {
-            self.deal_aoe_circle(i, hero_team, hero_pos, 175.0, 135.0, 0, 1.0, 0, 95.0);
-        }
-
-        // Continuous dash movement (never single-frame teleport).
+        // Dash movement (continuous multi-tick)
         if self.heroes[i].dash.is_some() {
             self.step_hero_dash(i);
-        } else if self.heroes[i].root_ticks == 0 && self.heroes[i].knockup_ticks == 0 {
-            let move_dir = cmd.move_dir;
-            if move_dir.len_sq() > 1e-4 {
-                let speed = self.heroes[i].effective_move_speed();
-                let next = self.heroes[i].pos.add(move_dir.scale(speed * DT));
-                let (resolved, _) = self.map.resolve_position(next, self.heroes[i].radius);
-                self.heroes[i].pos = resolved;
-                self.heroes[i].facing = move_dir.normalize_or(self.heroes[i].facing);
+            return;
+        }
+
+        // Opening 2-second muster gate (base rally)
+        if self.tick < 120 {
+            return;
+        }
+
+        // Normal movement (unless rooted or knocked up)
+        let immobilized = (self.heroes[i].root_ticks > 0 || self.heroes[i].knockup_ticks > 0)
+            && !self.heroes[i].is_cc_immune();
+        if !immobilized && cmd.move_dir.len_sq() > 1e-4 {
+            let dir = cmd.move_dir.normalize_or(self.heroes[i].facing);
+            let spd = self.heroes[i].effective_move_speed();
+            let next_pos = self.heroes[i].pos.add(dir.scale(spd * DT));
+            let (resolved, _) = self.resolve_entity_pos(next_pos, self.heroes[i].radius, team);
+            self.heroes[i].pos = resolved;
+            self.heroes[i].facing = dir;
+        }
+
+        // Update auto-lock preview target
+        let atk_range = self.heroes[i].attack_range;
+        let candidates = self.enemy_candidates(team);
+        let best = select_best_target(self.heroes[i].pos, atk_range, &candidates);
+        self.heroes[i].current_target = best.map(|c| c.id);
+
+        // Basic attack
+        if cmd.basic_attack && !immobilized && self.heroes[i].attack_cd_ticks == 0 {
+            if let Some(target) = best {
+                self.perform_basic_attack(i, target, &candidates);
             }
         }
 
-        // Update auto-target indicator (single source of truth).
-        let spec = hero_spec(self.heroes[i].id);
-        let candidates = self.enemy_candidates(self.heroes[i].team);
-        let target = select_best_target(self.heroes[i].pos, spec.attack_range, &candidates);
-        self.heroes[i].current_target = target.map(|t| t.id);
+        // Cast skill
+        if let Some(slot) = cmd.cast_skill {
+            if !immobilized && slot < 3 && self.heroes[i].upgrades[slot].is_unlocked() {
+                cast_hero_skill(self, i, slot);
+            }
+        }
+    }
 
-        // Basic attack.
-        if cmd.basic_attack
-            && self.heroes[i].attack_cd_ticks == 0
-            && self.heroes[i].knockup_ticks == 0
-            && self.heroes[i].dash.is_none()
-        {
-            if let Some(t) = target {
-                self.heroes[i].attack_cd_ticks = (spec.attack_cooldown * TICK_RATE as f32) as u16;
-                self.heroes[i].facing = t.pos.sub(self.heroes[i].pos).normalize_or(self.heroes[i].facing);
-                self.events.push(VisualEvent::AttackBeam {
-                    from: self.heroes[i].pos,
-                    to: t.pos,
-                    team: self.heroes[i].team,
-                    is_tower: false,
-                });
-                self.apply_damage(Some(i), t.id, spec.attack_damage);
-                // 磐·震鼓 T1B 蓄鼓: empowered basic attack shockwave.
-                if self.heroes[i].empowered_basic_aoe {
-                    self.heroes[i].empowered_basic_aoe = false;
-                    self.deal_aoe_circle(i, self.heroes[i].team, t.pos, 110.0, 75.0, 35, 0.75, 0, 0.0);
+    fn perform_basic_attack(&mut self, i: usize, target: TargetCandidate, candidates: &[TargetCandidate]) {
+        let team = self.heroes[i].team;
+        let pos = self.heroes[i].pos;
+        let mut dmg = self.heroes[i].attack_damage;
+        let empowered_stride = self.heroes[i].empowered_stride_ticks > 0;
+        let stride_sweep = self.heroes[i].empowered_stride_sweep;
+        let multi_shot = self.heroes[i].multi_shot_ticks > 0;
+
+        self.heroes[i].facing = target.pos.sub(pos).normalize_or(self.heroes[i].facing);
+        self.heroes[i].attack_cd_ticks = self.heroes[i].effective_attack_cooldown_ticks();
+
+        if empowered_stride {
+            dmg += 55.0;
+            self.heroes[i].empowered_stride_ticks = 0;
+            self.heroes[i].empowered_stride_sweep = false;
+            if stride_sweep {
+                // Shuo S2 Lv.3L Sweep: 210 radius AoE
+                for c in candidates {
+                    if c.pos.dist(pos) <= 210.0 + c.radius {
+                        self.apply_damage(Some(i), c.id, dmg * 1.15);
+                    }
+                }
+                self.events.push(VisualEvent::Explosion { pos, radius: 210.0, team });
+                return;
+            }
+        }
+
+        self.apply_damage(Some(i), target.id, dmg);
+        self.events.push(VisualEvent::AttackBeam { from: pos, to: target.pos, team, is_tower: false });
+
+        // Cen S1 Lv.2R Multi-Shot bonus 40% split arrow
+        if multi_shot {
+            for c in candidates {
+                if c.id != target.id && c.pos.dist(pos) <= self.heroes[i].attack_range + c.radius {
+                    self.apply_damage(Some(i), c.id, dmg * 0.40);
+                    self.events.push(VisualEvent::AttackBeam { from: pos, to: c.pos, team, is_tower: false });
+                    break;
                 }
             }
         }
 
-        // Skill cast (always triggered on release from PadInputProcessor).
-        if let Some(slot) = cmd.cast_skill {
-            if self.heroes[i].knockup_ticks == 0 {
-                self.try_cast_skill(i, slot, &candidates);
+        // Li S2 Lv.3L Frost Thorns reflection on basic attack
+        if let TargetId::Hero(ti) = target.id {
+            if self.heroes[ti].alive && self.heroes[ti].shield > 0.0 && self.heroes[ti].shield_thorns_dmg > 0.0 {
+                let refl = self.heroes[ti].shield_thorns_dmg;
+                let do_slow = self.heroes[ti].shield_thorns_slow;
+                self.apply_damage(Some(ti), TargetId::Hero(i), refl);
+                if do_slow && !self.heroes[i].is_cc_immune() {
+                    self.heroes[i].slow_ticks = self.heroes[i].slow_ticks.max(90);
+                    self.heroes[i].slow_factor = self.heroes[i].slow_factor.min(0.60);
+                }
             }
         }
     }
@@ -828,34 +1432,50 @@ impl SimWorld {
             None => return,
         };
         let team = self.heroes[i].team;
-        let next = self.heroes[i].pos.add(dash.dir.scale(dash.speed * DT));
-        let (resolved, hit_wall) = self.map.resolve_position(next, self.heroes[i].radius);
+        let next_pos = self.heroes[i].pos.add(dash.dir.scale(dash.speed * DT));
+        let (resolved, hit_wall) = self.resolve_entity_pos(next_pos, self.heroes[i].radius, team);
         self.heroes[i].pos = resolved;
-        dash.remaining_ticks = dash.remaining_ticks.saturating_sub(1);
+        self.heroes[i].facing = dash.dir;
 
-        let mut stopped = hit_wall || dash.remaining_ticks == 0;
-        if dash.path_damage > 0.0 {
+        let mut stopped = hit_wall;
+        if dash.path_damage > 0.0 || dash.root_on_pass_ticks > 0 || dash.expose_debuff_ticks > 0 {
             let candidates = self.enemy_candidates(team);
             for c in candidates {
                 if dash.hit_targets.contains(&c.id) {
                     continue;
                 }
-                let r = dash.hit_radius + c.radius;
-                if resolved.dist_sq(c.pos) <= r * r {
+                if c.pos.dist(resolved) <= dash.hit_radius + c.radius {
                     dash.hit_targets.push(c.id);
-                    self.apply_damage(Some(i), c.id, dash.path_damage);
-                    if let TargetId::Hero(hi) = c.id {
-                        if dash.knockback > 0.0 {
-                            let push = dash.dir.scale(dash.knockback);
-                            let (np, _) = self.map.resolve_position(
-                                self.heroes[hi].pos.add(push),
-                                self.heroes[hi].radius,
-                            );
-                            self.heroes[hi].pos = np;
+                    let ramp = 1.0 + (dash.hit_targets.len().saturating_sub(1) as f32) * dash.pierce_dmg_ramp;
+                    let dealt = self.apply_damage(Some(i), c.id, dash.path_damage * ramp);
+                    if let TargetId::Hero(ti) = c.id {
+                        if dash.blood_mirror_vamp && dealt > 0.0 {
+                            self.heal_hero(i, dealt);
+                            let slot = 2;
+                            self.heroes[i].skill_cd_ticks[slot] /= 2;
                         }
-                        if dash.knockup_ticks > 0 {
-                            self.heroes[hi].knockup_ticks =
-                                self.heroes[hi].knockup_ticks.max(dash.knockup_ticks);
+                        if dash.frenzy_on_hero_hit {
+                            self.heroes[i].as_boost_ticks = self.heroes[i].as_boost_ticks.max(360);
+                            self.heroes[i].as_boost_factor = self.heroes[i].as_boost_factor.max(1.35);
+                            self.heroes[i].speed_boost_ticks = self.heroes[i].speed_boost_ticks.max(360);
+                            self.heroes[i].speed_boost_factor = self.heroes[i].speed_boost_factor.max(1.25);
+                        }
+                        if !self.heroes[ti].is_cc_immune() {
+                            if dash.knockback > 0.0 {
+                                let pushed = self.heroes[ti].pos.add(dash.dir.scale(dash.knockback));
+                                let (pr, _) = self.resolve_entity_pos(pushed, self.heroes[ti].radius, self.heroes[ti].team);
+                                self.heroes[ti].pos = pr;
+                            }
+                            if dash.knockup_ticks > 0 {
+                                self.heroes[ti].knockup_ticks = self.heroes[ti].knockup_ticks.max(dash.knockup_ticks);
+                            }
+                            if dash.root_on_pass_ticks > 0 {
+                                self.heroes[ti].root_ticks = self.heroes[ti].root_ticks.max(dash.root_on_pass_ticks);
+                            }
+                        }
+                        if dash.expose_debuff_ticks > 0 {
+                            self.heroes[ti].vulnerable_ticks = self.heroes[ti].vulnerable_ticks.max(dash.expose_debuff_ticks);
+                            self.heroes[ti].vulnerable_mult = self.heroes[ti].vulnerable_mult.max(1.20);
                         }
                         if dash.stop_on_hero {
                             stopped = true;
@@ -866,1300 +1486,1354 @@ impl SimWorld {
             }
         }
 
-        if stopped {
-            if dash.end_slow_radius > 0.0 {
-                self.deal_aoe_circle(
-                    i,
-                    team,
-                    resolved,
-                    dash.end_slow_radius,
-                    dash.end_shockwave_damage.max(45.0),
-                    75,
-                    0.7,
-                    0,
-                    0.0,
-                );
-            }
-            if dash.end_shield > 0.0 {
-                self.heroes[i].grant_shield(dash.end_shield, 150);
-            }
-        } else {
+        if dash.remaining_ticks > 1 && !stopped {
+            dash.remaining_ticks -= 1;
             self.heroes[i].dash = Some(dash);
+        } else {
+            // Dash ended — apply end effects
+            let end_pos = self.heroes[i].pos;
+            if dash.end_speed_boost_ticks > 0 {
+                self.heroes[i].speed_boost_ticks = self.heroes[i].speed_boost_ticks.max(dash.end_speed_boost_ticks);
+                self.heroes[i].speed_boost_factor = self.heroes[i].speed_boost_factor.max(dash.end_speed_boost_factor);
+            }
+            if dash.end_slow_radius > 0.0 {
+                self.zones.push(Zone {
+                    owner: i,
+                    team,
+                    kind: ZoneKind::Slow,
+                    pos: end_pos,
+                    radius: dash.end_slow_radius,
+                    remaining_ticks: dash.end_slow_ticks,
+                    dps: 0.0,
+                    slow_factor: dash.end_slow_factor,
+                    ally_ms_bonus: 0.0,
+                    ally_haste: false,
+                    blocks_enemy_projectiles: false,
+                    follow_hero: None,
+                    dwell_root_limit: 0,
+                    dwell_root_duration: 0,
+                    dwell_timers: [0; 6],
+                    end_knockup: false,
+                    heal_per_sec: 0.0,
+                });
+            }
+            if dash.end_knockup_radius > 0.0 || dash.end_shockwave_damage > 0.0 {
+                let r = dash.end_knockup_radius.max(140.0);
+                let candidates = self.enemy_candidates(team);
+                for c in candidates {
+                    if c.pos.dist(end_pos) <= r + c.radius {
+                        if dash.end_shockwave_damage > 0.0 {
+                            self.apply_damage(Some(i), c.id, dash.end_shockwave_damage);
+                        }
+                        if dash.end_knockup_ticks > 0 {
+                            if let TargetId::Hero(ti) = c.id {
+                                if !self.heroes[ti].is_cc_immune() {
+                                    self.heroes[ti].knockup_ticks = self.heroes[ti].knockup_ticks.max(dash.end_knockup_ticks);
+                                }
+                            }
+                        }
+                    }
+                }
+                self.events.push(VisualEvent::Explosion { pos: end_pos, radius: r, team });
+            }
         }
     }
 
-    fn try_cast_skill(&mut self, i: usize, slot: usize, candidates: &[TargetCandidate]) {
-        let id = self.heroes[i].id;
-        let team = self.heroes[i].team;
-        let pos = self.heroes[i].pos;
-        let up = self.heroes[i].upgrades[slot];
-
-        // Special recast: 镜·镜界 returns to active mirror anchor before consuming a charge!
-        if id == HeroId::Jing && slot == 1 {
-            if let Some(anchor) = self.heroes[i].mirror.take() {
-                let (resolved, _) = self.map.resolve_position(anchor.pos, self.heroes[i].radius);
-                self.heroes[i].pos = resolved;
-                if anchor.shield_on_return {
-                    self.heroes[i].grant_shield(150.0, 120);
-                }
-                if anchor.explode_on_return {
-                    self.telegraphs.push(Telegraph {
-                        owner_hero: i,
-                        team,
-                        origin: resolved,
-                        shape: TelegraphShape::Circle { radius: 135.0 },
-                        total_ticks: 18,
-                        remaining_ticks: 18,
-                        damage: 125.0,
-                        slow_ticks: 0,
-                        slow_factor: 1.0,
-                        root_ticks: 0,
-                        push_away: 0.0,
-                        echo_radius: 0.0,
-                        shield_on_hit: 0.0,
-                        splash_on_hero_hit: false,
-                        spawn_slow_zone_ticks: 0,
-                    });
-                }
-                if anchor.slow_zone_on_return {
-                    self.zones.push(GroundZone {
-                        owner_hero: i,
-                        team,
-                        pos: resolved,
-                        radius: 145.0,
-                        remaining_ticks: 90,
-                        kind: ZoneKind::EnemySlow,
-                    });
-                }
-                return;
-            }
-        }
-
-        if self.heroes[i].skill_charges[slot] == 0 {
-            return;
-        }
-
-        let range = effective_skill_range(id, slot, &up);
-        let target = select_best_target(pos, range, candidates);
-        let fallback_toward_enemy = self
-            .map
-            .core_pos(team.enemy())
-            .sub(pos)
-            .normalize_or(Vec2::new(1.0, 0.0));
-        let fallback_toward_own = self
-            .map
-            .core_pos(team)
-            .sub(pos)
-            .normalize_or(Vec2::new(-1.0, 0.0));
-        let aim_dir = target
-            .map(|t| t.pos.sub(pos).normalize_or(fallback_toward_enemy))
-            .unwrap_or(fallback_toward_enemy);
-
-        // Consume 1 charge and start recharge timer if needed.
-        self.heroes[i].skill_charges[slot] -= 1;
-        if self.heroes[i].skill_cd_ticks[slot] == 0 {
-            self.heroes[i].skill_cd_ticks[slot] = skill_cooldown_ticks_raw(id, slot, &up);
-        }
-        self.heroes[i].facing = aim_dir;
-
-        match (id, slot) {
-            // ==================== 磐 · 鼓卫 ====================
-            (HeroId::Pan, 0) => {
-                // 震鼓
-                if up.has_t1(UpgradeChoice::Right) {
-                    self.heroes[i].empowered_basic_aoe = true;
-                }
-                let slow_ticks = if up.has_t2(UpgradeChoice::Right) { 50 } else { 90 };
-                let echo_radius = if up.has_t2(UpgradeChoice::Left) { 110.0 } else { 0.0 };
-
-                if up.has_t3(UpgradeChoice::Left) {
-                    // E 定音【指范】: main target guaranteed hit + dodgeable splash.
-                    if let Some(t) = target {
-                        self.apply_damage(Some(i), t.id, 130.0);
-                        self.apply_slow(t.id, slow_ticks, 0.72);
-                        self.telegraphs.push(Telegraph {
-                            owner_hero: i,
-                            team,
-                            origin: t.pos,
-                            shape: TelegraphShape::Circle { radius: 135.0 },
-                            total_ticks: 22,
-                            remaining_ticks: 22,
-                            damage: 95.0,
-                            slow_ticks,
-                            slow_factor: 0.72,
-                            root_ticks: 0,
-                            push_away: 0.0,
-                            echo_radius,
-                            shield_on_hit: 0.0,
-                            splash_on_hero_hit: false,
-                            spawn_slow_zone_ticks: 0,
-                        });
-                    }
-                } else if up.has_t3(UpgradeChoice::Right) {
-                    // F 连鼓【范】: 3 consecutive narrow fan waves.
-                    self.spawn_pan_fan(i, pos, aim_dir, range, 0.34, 88.0, slow_ticks, echo_radius);
-                    self.followups.push(PendingFollowup {
-                        owner_hero: i,
-                        delay_ticks: 18,
-                        kind: FollowupKind::PanFanWave { wave_index: 1 },
-                    });
-                    self.followups.push(PendingFollowup {
-                        owner_hero: i,
-                        delay_ticks: 36,
-                        kind: FollowupKind::PanFanWave { wave_index: 2 },
-                    });
-                } else {
-                    let half_angle = if up.has_t1(UpgradeChoice::Left) { 0.72 } else { 0.52 };
-                    self.spawn_pan_fan(i, pos, aim_dir, range, half_angle, 135.0, slow_ticks, echo_radius);
-                }
-            }
-            (HeroId::Pan, 1) => {
-                // 护律【自】
-                let mut shield = 250.0;
-                let mut dur = 180u16;
-                if up.has_t1(UpgradeChoice::Left) {
-                    shield = 330.0;
-                    dur = 240;
-                } else if up.has_t1(UpgradeChoice::Right) {
-                    shield = 210.0;
-                }
-                if up.has_t3(UpgradeChoice::Left) {
-                    shield *= 0.85;
-                }
-                {
-                    let h = &mut self.heroes[i];
-                    h.grant_shield(shield, dur);
-                    h.shield_speed_bonus = up.has_t2(UpgradeChoice::Right);
-                    h.shield_break_explode = up.has_t3(UpgradeChoice::Right);
-                    if up.has_t2(UpgradeChoice::Left) {
-                        h.shield_regen_pending = dur + 60;
-                    }
-                }
-                if up.has_t3(UpgradeChoice::Left) {
-                    // E 守阵: 2s protective ally shield aura.
-                    self.zones.push(GroundZone {
-                        owner_hero: i,
-                        team,
-                        pos,
-                        radius: range,
-                        remaining_ticks: 120,
-                        kind: ZoneKind::AllyShieldAura,
-                    });
-                }
-                if !up.has_t3(UpgradeChoice::Right) {
-                    let push = if up.has_t1(UpgradeChoice::Right) { 60.0 } else { 0.0 };
-                    self.telegraphs.push(Telegraph {
-                        owner_hero: i,
-                        team,
-                        origin: pos,
-                        shape: TelegraphShape::Circle { radius: range },
-                        total_ticks: 14,
-                        remaining_ticks: 14,
-                        damage: 70.0,
-                        slow_ticks: 90,
-                        slow_factor: 0.72,
-                        root_ticks: 0,
-                        push_away: push,
-                        echo_radius: 0.0,
-                        shield_on_hit: 0.0,
-                        splash_on_hero_hit: false,
-                        spawn_slow_zone_ticks: 0,
-                    });
-                }
-            }
-            (HeroId::Pan, 2) => {
-                // 破阵【范·移】
-                if up.has_t1(UpgradeChoice::Right) {
-                    self.heroes[i].grant_shield(180.0, 120);
-                }
-                let speed = 640.0;
-                let ticks = ((range / speed) * TICK_RATE as f32).round().max(10.0) as u16;
-                let is_pojun = up.has_t3(UpgradeChoice::Left);
-                let is_youzhen = up.has_t3(UpgradeChoice::Right);
-                let no_kb = up.has_t2(UpgradeChoice::Right) || is_youzhen;
-                self.heroes[i].dash = Some(DashState {
-                    dir: aim_dir,
-                    speed,
-                    remaining_ticks: ticks,
-                    hit_radius: if is_pojun { 52.0 } else { 36.0 },
-                    path_damage: 120.0,
-                    stop_on_hero: !is_youzhen,
-                    knockback: if no_kb { 0.0 } else { 65.0 },
-                    knockup_ticks: if is_pojun { 36 } else { 0 },
-                    end_slow_radius: if up.has_t2(UpgradeChoice::Left) || is_pojun { 140.0 } else { 0.0 },
-                    end_shockwave_damage: if is_pojun { 105.0 } else { 55.0 },
-                    end_shield: 0.0,
-                    hit_targets: Vec::with_capacity(6),
-                });
-            }
-
-            // ==================== 镜 · 回响 ====================
-            (HeroId::Jing, 0) => {
-                // 折光
-                let dmg = if up.has_t1(UpgradeChoice::Right) { 108.0 } else { 132.0 };
-                let shield_on_hit = if up.has_t2(UpgradeChoice::Right) { 110.0 } else { 0.0 };
-                let splash = up.has_t2(UpgradeChoice::Left);
-                if up.has_t3(UpgradeChoice::Left) {
-                    // E 镜环【自】
-                    self.telegraphs.push(Telegraph {
-                        owner_hero: i,
-                        team,
-                        origin: pos,
-                        shape: TelegraphShape::Circle { radius: range },
-                        total_ticks: 16,
-                        remaining_ticks: 16,
-                        damage: dmg,
-                        slow_ticks: 0,
-                        slow_factor: 1.0,
-                        root_ticks: 0,
-                        push_away: 0.0,
-                        echo_radius: 0.0,
-                        shield_on_hit,
-                        splash_on_hero_hit: splash,
-                        spawn_slow_zone_ticks: 0,
-                    });
-                } else if up.has_t3(UpgradeChoice::Right) {
-                    // F 折返斩【范】
-                    self.projectiles.push(Projectile {
-                        owner_hero: i,
-                        team,
-                        pos,
-                        dir: aim_dir,
-                        speed: 560.0,
-                        radius: 26.0,
-                        remaining_dist: range,
-                        damage: dmg * 0.85,
-                        slow_ticks: 0,
-                        boomerang: true,
-                        returning: false,
-                        hit_targets: Vec::with_capacity(6),
-                    });
-                } else {
-                    self.telegraphs.push(Telegraph {
-                        owner_hero: i,
-                        team,
-                        origin: pos,
-                        shape: TelegraphShape::Fan { dir: aim_dir, radius: range, half_angle: 0.62 },
-                        total_ticks: 14,
-                        remaining_ticks: 14,
-                        damage: dmg,
-                        slow_ticks: 0,
-                        slow_factor: 1.0,
-                        root_ticks: 0,
-                        push_away: 0.0,
-                        echo_radius: 0.0,
-                        shield_on_hit,
-                        splash_on_hero_hit: splash,
-                        spawn_slow_zone_ticks: 0,
-                    });
-                    if up.has_t1(UpgradeChoice::Left) {
-                        self.followups.push(PendingFollowup {
-                            owner_hero: i,
-                            delay_ticks: 15,
-                            kind: FollowupKind::JingSecondSlash,
-                        });
-                    }
-                }
-                // 镜界 T3F 镜影: empowered bonus explosion.
-                if self.heroes[i].empowered_zheguang_ticks > 0 {
-                    self.heroes[i].empowered_zheguang_ticks = 0;
-                    let boom_pos = target.map(|t| t.pos).unwrap_or(pos.add(aim_dir.scale(140.0)));
-                    self.telegraphs.push(Telegraph {
-                        owner_hero: i,
-                        team,
-                        origin: boom_pos,
-                        shape: TelegraphShape::Circle { radius: 120.0 },
-                        total_ticks: 20,
-                        remaining_ticks: 20,
-                        damage: 110.0,
-                        slow_ticks: 0,
-                        slow_factor: 1.0,
-                        root_ticks: 0,
-                        push_away: 0.0,
-                        echo_radius: 0.0,
-                        shield_on_hit: 0.0,
-                        splash_on_hero_hit: false,
-                        spawn_slow_zone_ticks: 0,
-                    });
-                }
-            }
-            (HeroId::Jing, 1) => {
-                // 镜界【移】
-                let mirror_dur = if up.has_t3(UpgradeChoice::Left) {
-                    360
-                } else if up.has_t1(UpgradeChoice::Left) {
-                    240
-                } else {
-                    180
-                };
-                self.heroes[i].mirror = Some(MirrorAnchor {
-                    pos,
-                    remaining_ticks: mirror_dur,
-                    explode_on_return: up.has_t2(UpgradeChoice::Left),
-                    shield_on_return: up.has_t2(UpgradeChoice::Right),
-                    slow_zone_on_return: up.has_t3(UpgradeChoice::Left),
-                });
-                if up.has_t2(UpgradeChoice::Right) {
-                    self.heroes[i].grant_shield(140.0, 120);
-                }
-                if up.has_t3(UpgradeChoice::Right) {
-                    self.heroes[i].empowered_zheguang_ticks = 90;
-                }
-                let speed = 720.0;
-                let ticks = ((range / speed) * TICK_RATE as f32).round().max(8.0) as u16;
-                self.heroes[i].dash = Some(DashState {
-                    dir: aim_dir,
-                    speed,
-                    remaining_ticks: ticks,
-                    hit_radius: 26.0,
-                    path_damage: 0.0,
-                    stop_on_hero: false,
-                    knockback: 0.0,
-                    knockup_ticks: 0,
-                    end_slow_radius: 0.0,
-                    end_shockwave_damage: 0.0,
-                    end_shield: 0.0,
-                    hit_targets: Vec::new(),
-                });
-            }
-            (HeroId::Jing, 2) => {
-                // 镜花【自】
-                let mut radius = if up.has_t1(UpgradeChoice::Left) { 220.0 } else { 180.0 };
-                let slow_zone = if up.has_t2(UpgradeChoice::Right) { 90 } else { 0 };
-                if !up.has_t3(UpgradeChoice::Right) {
-                    let (sh, dur) = if up.has_t2(UpgradeChoice::Left) { (230.0, 180) } else { (150.0, 120) };
-                    self.heroes[i].grant_shield(sh, dur);
-                }
-                if up.has_t3(UpgradeChoice::Left) {
-                    // E 花雨【范】
-                    radius *= 0.92;
-                    let drop = target.map(|t| t.pos).unwrap_or(pos.add(aim_dir.scale(range * 0.75)));
-                    self.telegraphs.push(Telegraph {
-                        owner_hero: i,
-                        team,
-                        origin: drop,
-                        shape: TelegraphShape::Circle { radius },
-                        total_ticks: 26,
-                        remaining_ticks: 26,
-                        damage: 150.0,
-                        slow_ticks: 0,
-                        slow_factor: 1.0,
-                        root_ticks: 0,
-                        push_away: 0.0,
-                        echo_radius: 0.0,
-                        shield_on_hit: 0.0,
-                        splash_on_hero_hit: false,
-                        spawn_slow_zone_ticks: slow_zone,
-                    });
-                } else {
-                    self.telegraphs.push(Telegraph {
-                        owner_hero: i,
-                        team,
-                        origin: pos,
-                        shape: TelegraphShape::Circle { radius },
-                        total_ticks: 18,
-                        remaining_ticks: 18,
-                        damage: 140.0,
-                        slow_ticks: 0,
-                        slow_factor: 1.0,
-                        root_ticks: 0,
-                        push_away: 0.0,
-                        echo_radius: 0.0,
-                        shield_on_hit: 0.0,
-                        splash_on_hero_hit: false,
-                        spawn_slow_zone_ticks: slow_zone,
-                    });
-                    // F 回光: also detonates at active mirror!
-                    if up.has_t3(UpgradeChoice::Right) {
-                        if let Some(m) = self.heroes[i].mirror {
-                            self.telegraphs.push(Telegraph {
-                                owner_hero: i,
-                                team,
-                                origin: m.pos,
-                                shape: TelegraphShape::Circle { radius },
-                                total_ticks: 18,
-                                remaining_ticks: 18,
-                                damage: 140.0,
-                                slow_ticks: 0,
-                                slow_factor: 1.0,
-                                root_ticks: 0,
-                                push_away: 0.0,
-                                echo_radius: 0.0,
-                                shield_on_hit: 0.0,
-                                splash_on_hero_hit: false,
-                                spawn_slow_zone_ticks: slow_zone,
-                            });
+    pub fn trigger_shield_explosion(&mut self, owner: usize, team: Team, pos: Vec2, dmg: f32, kb: f32, slow_factor: f32) {
+        let radius = 185.0;
+        let candidates = self.enemy_candidates(team);
+        for c in candidates {
+            if c.pos.dist(pos) <= radius + c.radius {
+                self.apply_damage(Some(owner), c.id, dmg);
+                if let TargetId::Hero(ti) = c.id {
+                    if !self.heroes[ti].is_cc_immune() {
+                        if kb > 0.0 {
+                            let dir = self.heroes[ti].pos.sub(pos).normalize_or(Vec2::new(1.0, 0.0));
+                            let (pr, _) = self.resolve_entity_pos(self.heroes[ti].pos.add(dir.scale(kb)), self.heroes[ti].radius, self.heroes[ti].team);
+                            self.heroes[ti].pos = pr;
+                        }
+                        if slow_factor < 1.0 {
+                            self.heroes[ti].slow_ticks = self.heroes[ti].slow_ticks.max(120);
+                            self.heroes[ti].slow_factor = self.heroes[ti].slow_factor.min(slow_factor);
                         }
                     }
                 }
             }
-
-            // ==================== 岑 · 弦弓 ====================
-            (HeroId::Cen, 0) => {
-                // 贯弦
-                let slow = if up.has_t2(UpgradeChoice::Left) { 60 } else { 0 };
-                let boomerang = up.has_t2(UpgradeChoice::Right);
-                if up.has_t3(UpgradeChoice::Left) {
-                    // E 定弦【指范】
-                    if let Some(t) = target {
-                        self.apply_damage(Some(i), t.id, 145.0);
-                        if slow > 0 {
-                            self.apply_slow(t.id, slow, 0.72);
-                        }
-                        let rear = t.pos.add(aim_dir.scale(48.0));
-                        self.telegraphs.push(Telegraph {
-                            owner_hero: i,
-                            team,
-                            origin: rear,
-                            shape: TelegraphShape::Circle { radius: 115.0 },
-                            total_ticks: 20,
-                            remaining_ticks: 20,
-                            damage: 95.0,
-                            slow_ticks: slow,
-                            slow_factor: 0.72,
-                            root_ticks: 0,
-                            push_away: 0.0,
-                            echo_radius: 0.0,
-                            shield_on_hit: 0.0,
-                            splash_on_hero_hit: false,
-                            spawn_slow_zone_ticks: 0,
-                        });
-                    }
-                } else if up.has_t3(UpgradeChoice::Right) {
-                    // F 散射【范】: 5 short-range fan arrows.
-                    for k in -2..=2 {
-                        let d = aim_dir.rotate(k as f32 * 0.16);
-                        self.projectiles.push(Projectile {
-                            owner_hero: i,
-                            team,
-                            pos,
-                            dir: d,
-                            speed: 640.0,
-                            radius: 14.0,
-                            remaining_dist: range,
-                            damage: 68.0,
-                            slow_ticks: slow,
-                            boomerang,
-                            returning: false,
-                            hit_targets: Vec::with_capacity(4),
-                        });
-                    }
-                } else {
-                    self.projectiles.push(Projectile {
-                        owner_hero: i,
-                        team,
-                        pos,
-                        dir: aim_dir,
-                        speed: 680.0,
-                        radius: 18.0,
-                        remaining_dist: range,
-                        damage: 142.0,
-                        slow_ticks: slow,
-                        boomerang,
-                        returning: false,
-                        hit_targets: Vec::with_capacity(6),
-                    });
-                }
-            }
-            (HeroId::Cen, 1) => {
-                // 弦阱
-                let mut radius = if up.has_t1(UpgradeChoice::Left) { 96.0 } else { 72.0 };
-                let arm_ticks = if up.has_t1(UpgradeChoice::Right) { 24 } else { 40 };
-                let root_ticks = if up.has_t2(UpgradeChoice::Left) { 84 } else { 54 };
-                let bonus_damage = if up.has_t2(UpgradeChoice::Right) { 125.0 } else { 60.0 };
-                let drop = target.map(|t| t.pos).unwrap_or(pos.add(aim_dir.scale(range * 0.75)));
-
-                if up.has_t3(UpgradeChoice::Left) {
-                    // E 追阱【指范】: instant 0.8s root on main target + dodgeable slow ring.
-                    if let Some(t) = target {
-                        self.apply_damage(Some(i), t.id, bonus_damage);
-                        self.apply_root(t.id, 48);
-                        self.zones.push(GroundZone {
-                            owner_hero: i,
-                            team,
-                            pos: t.pos,
-                            radius: radius * 1.15,
-                            remaining_ticks: 90,
-                            kind: ZoneKind::EnemySlow,
-                        });
-                    }
-                } else if up.has_t3(UpgradeChoice::Right) {
-                    // F 伴阱【范】: two smaller traps.
-                    radius *= 0.80;
-                    let side = aim_dir.perp().scale(54.0);
-                    for p in [drop.add(side), drop.sub(side)] {
-                        self.zones.push(GroundZone {
-                            owner_hero: i,
-                            team,
-                            pos: p,
-                            radius,
-                            remaining_ticks: 360,
-                            kind: ZoneKind::RootTrap { arm_ticks, root_ticks, bonus_damage },
-                        });
-                    }
-                } else {
-                    self.zones.push(GroundZone {
-                        owner_hero: i,
-                        team,
-                        pos: drop,
-                        radius,
-                        remaining_ticks: 360,
-                        kind: ZoneKind::RootTrap { arm_ticks, root_ticks, bonus_damage },
-                    });
-                }
-            }
-            (HeroId::Cen, 2) => {
-                // 回弦步【指·移】
-                let retreat_dir = target
-                    .map(|t| pos.sub(t.pos).normalize_or(fallback_toward_own))
-                    .unwrap_or(fallback_toward_own);
-                if let Some(t) = target {
-                    self.apply_damage(Some(i), t.id, 118.0);
-                    if up.has_t2(UpgradeChoice::Left) {
-                        let h = &mut self.heroes[i];
-                        h.hp = (h.hp + 95.0).min(h.max_hp);
-                    }
-                    if up.has_t3(UpgradeChoice::Left) {
-                        // E 追弦【指范】
-                        self.telegraphs.push(Telegraph {
-                            owner_hero: i,
-                            team,
-                            origin: t.pos,
-                            shape: TelegraphShape::Circle { radius: 115.0 },
-                            total_ticks: 20,
-                            remaining_ticks: 20,
-                            damage: 90.0,
-                            slow_ticks: 0,
-                            slow_factor: 1.0,
-                            root_ticks: 0,
-                            push_away: 0.0,
-                            echo_radius: 0.0,
-                            shield_on_hit: 0.0,
-                            splash_on_hero_hit: false,
-                            spawn_slow_zone_ticks: 0,
-                        });
-                    }
-                }
-                let mut dist = 195.0;
-                if up.has_t1(UpgradeChoice::Left) {
-                    dist *= 1.3;
-                }
-                if up.has_t3(UpgradeChoice::Right) {
-                    dist *= 1.18;
-                }
-                let speed = 680.0;
-                let ticks = ((dist / speed) * TICK_RATE as f32).round().max(8.0) as u16;
-                self.heroes[i].dash = Some(DashState {
-                    dir: retreat_dir,
-                    speed,
-                    remaining_ticks: ticks,
-                    hit_radius: 0.0,
-                    path_damage: 0.0,
-                    stop_on_hero: false,
-                    knockback: 0.0,
-                    knockup_ticks: 0,
-                    end_slow_radius: 0.0,
-                    end_shockwave_damage: 0.0,
-                    end_shield: if up.has_t2(UpgradeChoice::Right) { 130.0 } else { 0.0 },
-                    hit_targets: Vec::new(),
-                });
-            }
-            _ => {}
         }
+        self.events.push(VisualEvent::Explosion { pos, radius, team });
     }
 
-    fn spawn_pan_fan(
+    pub fn heal_hero(&mut self, hero_idx: usize, amount: f32) -> f32 {
+        let h = &mut self.heroes[hero_idx];
+        if !h.alive || amount <= 0.0 {
+            return 0.0;
+        }
+        let missing = (h.max_hp - h.hp).max(0.0);
+        let healed = amount.min(missing);
+        h.hp += healed;
+        let overflow = (amount - healed).max(0.0);
+        if healed > 1.0 {
+            self.events.push(VisualEvent::Heal { pos: h.pos, amount: healed });
+        }
+        overflow
+    }
+
+    pub fn heal_allies_in_radius(
         &mut self,
-        owner_hero: usize,
-        origin: Vec2,
-        dir: Vec2,
+        caster: usize,
+        team: Team,
+        center: Vec2,
         radius: f32,
-        half_angle: f32,
-        damage: f32,
-        slow_ticks: u16,
-        echo_radius: f32,
+        raw_amount: f32,
+        overheal_to_shield: bool,
     ) {
-        let team = self.heroes[owner_hero].team;
-        self.telegraphs.push(Telegraph {
-            owner_hero,
-            team,
-            origin,
-            shape: TelegraphShape::Fan { dir, radius, half_angle },
-            total_ticks: 18,
-            remaining_ticks: 18,
-            damage,
-            slow_ticks,
-            slow_factor: 0.72,
-            root_ticks: 0,
-            push_away: 0.0,
-            echo_radius,
-            shield_on_hit: 0.0,
-            splash_on_hero_hit: false,
-            spawn_slow_zone_ticks: 0,
+        let power = self.heroes[caster].stats.heal_shield_power;
+        let amount = raw_amount * power;
+        for idx in 0..6 {
+            if self.heroes[idx].alive && self.heroes[idx].team == team && self.heroes[idx].pos.dist(center) <= radius {
+                let overflow = self.heal_hero(idx, amount);
+                if overheal_to_shield && overflow > 1.0 {
+                    self.heroes[idx].shield = self.heroes[idx].shield.max(overflow);
+                    self.heroes[idx].shield_ticks = self.heroes[idx].shield_ticks.max(240);
+                }
+            }
+        }
+    }
+
+    pub fn apply_damage(&mut self, attacker: Option<usize>, target: TargetId, raw_amount: f32) -> f32 {
+        if raw_amount <= 0.0 {
+            return 0.0;
+        }
+        let mut amount = raw_amount;
+
+        // Apply attacker Boss/River buffs vs non-heroes
+        if let Some(ai) = attacker {
+            let ateam = self.heroes[ai].team;
+            let boss_tier = self.team_boss_buffs[ateam.index()].tier;
+            match target {
+                TargetId::Tower(_) | TargetId::Core(_) => {
+                    amount *= self.heroes[ai].stats.summon_tower_mult;
+                    match boss_tier {
+                        1 => amount *= 1.35,
+                        2 => amount *= 1.55,
+                        3 => amount *= 1.85,
+                        _ => {}
+                    }
+                }
+                TargetId::Minion(_) => {
+                    if boss_tier >= 1 {
+                        amount *= 1.35;
+                    }
+                    if self.heroes[ai].river_bot_buff_ticks > 0 {
+                        amount *= 1.25;
+                    }
+                }
+                _ => {}
+            }
+            self.heroes[ai].out_of_combat_ticks = 0;
+        }
+
+        let mut actual_dealt = 0.0f32;
+        match target {
+            TargetId::Hero(ti) => {
+                if !self.heroes[ti].alive {
+                    return 0.0;
+                }
+                let mut dmg = amount;
+                if self.heroes[ti].vulnerable_ticks > 0 {
+                    dmg *= self.heroes[ti].vulnerable_mult;
+                }
+                let mut dr = self.heroes[ti].damage_reduction;
+                if let Some(d) = &self.heroes[ti].dash {
+                    dr = dr.max(d.damage_reduction);
+                }
+                dmg *= (1.0 - dr).max(0.15);
+
+                self.heroes[ti].out_of_combat_ticks = 0;
+                self.heroes[ti].hit_flash_ticks = 6;
+                if let Some(ai) = attacker {
+                    self.heroes[ti].last_hit_by = Some(ai);
+                    self.heroes[ti].last_hit_ticks = 480;
+                }
+
+                // Jin S2 Lv.3L Furnace Thorns
+                if self.heroes[ti].furnace_ticks > 0 && self.heroes[ti].furnace_thorns {
+                    let pos = self.heroes[ti].pos;
+                    let r = self.heroes[ti].furnace_radius;
+                    let hteam = self.heroes[ti].team;
+                    if let Some(ai) = attacker {
+                        if self.heroes[ai].alive && self.heroes[ai].team != hteam && self.heroes[ai].pos.dist(pos) <= r + self.heroes[ai].radius {
+                            self.heroes[ai].hp = (self.heroes[ai].hp - 45.0).max(1.0);
+                        }
+                    }
+                }
+
+                let mut shield_broke_info: Option<(Vec2, f32, f32, f32)> = None;
+                let mut absorbed = false;
+                if self.heroes[ti].shield > 0.0 {
+                    let used = self.heroes[ti].shield.min(dmg);
+                    self.heroes[ti].shield -= used;
+                    dmg -= used;
+                    absorbed = used > 0.0 && dmg <= 0.0;
+                    if self.heroes[ti].shield <= 0.0 {
+                        self.heroes[ti].shield = 0.0;
+                        if self.heroes[ti].shield_break_explode_dmg > 0.0 {
+                            shield_broke_info = Some((
+                                self.heroes[ti].pos,
+                                self.heroes[ti].shield_break_explode_dmg,
+                                self.heroes[ti].shield_break_knockback,
+                                self.heroes[ti].shield_break_slow_factor,
+                            ));
+                            self.heroes[ti].shield_break_explode_dmg = 0.0;
+                        }
+                    }
+                }
+
+                if dmg > 0.0 {
+                    let dealt = dmg.min(self.heroes[ti].hp);
+                    self.heroes[ti].hp -= dealt;
+                    actual_dealt = dealt;
+                }
+                self.events.push(VisualEvent::Damage {
+                    pos: self.heroes[ti].pos,
+                    amount: amount.round(),
+                    is_hero: true,
+                    absorbed,
+                });
+
+                if let Some((pos, edmg, kb, sf)) = shield_broke_info {
+                    let tteam = self.heroes[ti].team;
+                    self.trigger_shield_explosion(ti, tteam, pos, edmg, kb, sf);
+                }
+
+                if self.heroes[ti].hp <= 0.0 {
+                    self.handle_hero_death(ti, attacker);
+                }
+            }
+            TargetId::Minion(mi) => {
+                if let Some(m) = self.minions.get_mut(mi) {
+                    if !m.alive { return 0.0; }
+                    let mut dmg = amount;
+                    if m.shield > 0.0 {
+                        let used = m.shield.min(dmg);
+                        m.shield -= used;
+                        dmg -= used;
+                    }
+                    let dealt = dmg.min(m.hp);
+                    m.hp -= dealt;
+                    actual_dealt = dealt;
+                    let mpos = m.pos;
+                    let mteam = m.team;
+                    let mxp = m.xp_value;
+                    if m.hp <= 0.0 {
+                        m.alive = false;
+                        self.grant_shared_xp(mteam.enemy(), mpos, mxp);
+                    }
+                }
+            }
+            TargetId::Camp(ci) => {
+                if let Some(c) = self.camps.get_mut(ci) {
+                    if !c.alive { return 0.0; }
+                    let dealt = amount.min(c.hp);
+                    c.hp -= dealt;
+                    actual_dealt = dealt;
+                    if c.hp <= 0.0 {
+                        c.alive = false;
+                        let kind = c.kind;
+                        c.respawn_ticks = match kind {
+                            CampKind::StoneGolem => (55 * TICK_RATE) as u16,
+                            CampKind::RiverSpiritTop | CampKind::RiverSpiritBot => (75 * TICK_RATE) as u16,
+                        };
+                        if let Some(ai) = attacker {
+                            match kind {
+                                CampKind::StoneGolem => {
+                                    self.grant_hero_xp_with_catchup(ai, 110.0);
+                                    let missing = (self.heroes[ai].max_hp - self.heroes[ai].hp).max(0.0);
+                                    self.heal_hero(ai, missing * 0.18);
+                                }
+                                CampKind::RiverSpiritTop => {
+                                    self.grant_hero_xp_with_catchup(ai, 180.0);
+                                    self.heroes[ai].river_top_buff_ticks = (30 * TICK_RATE) as u16;
+                                }
+                                CampKind::RiverSpiritBot => {
+                                    self.grant_hero_xp_with_catchup(ai, 180.0);
+                                    self.heroes[ai].river_bot_buff_ticks = (30 * TICK_RATE) as u16;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            TargetId::Boss => {
+                if !self.boss.alive { return 0.0; }
+                let dealt = amount.min(self.boss.hp);
+                self.boss.hp -= dealt;
+                actual_dealt = dealt;
+                if self.boss.hp <= 0.0 {
+                    self.boss.alive = false;
+                    let stage = self.boss.stage;
+                    self.boss.next_spawn_tick = match stage {
+                        1 => BOSS_STAGE_TICKS[1].max(self.tick + 120 * TICK_RATE),
+                        2 => BOSS_STAGE_TICKS[2].max(self.tick + 120 * TICK_RATE),
+                        _ => self.tick + BOSS_FINALE_RESPAWN_TICKS,
+                    };
+                    if let Some(ai) = attacker {
+                        let kteam = self.heroes[ai].team;
+                        let (xp_grant, buff_sec) = match stage {
+                            1 => (360.0, 60u16),
+                            2 => (580.0, 75u16),
+                            _ => (800.0, 90u16),
+                        };
+                        for hi in 0..6 {
+                            if self.heroes[hi].team == kteam {
+                                self.grant_hero_xp_with_catchup(hi, xp_grant);
+                            }
+                        }
+                        self.team_boss_buffs[kteam.index()] = TeamBossBuff {
+                            tier: stage,
+                            remaining_ticks: buff_sec * TICK_RATE as u16,
+                        };
+                        if stage >= 2 {
+                            self.spawn_siege_minion(kteam, Lane::Top, stage >= 3, 1.0);
+                            self.spawn_siege_minion(kteam, Lane::Bottom, stage >= 3, 1.0);
+                        }
+                        self.events.push(VisualEvent::Banner {
+                            kind: BannerKind::BossSlain(stage),
+                            team: kteam,
+                        });
+                    }
+                }
+            }
+            TargetId::Tower(ti) => {
+                if let Some(t) = self.towers.get_mut(ti) {
+                    if !t.alive { return 0.0; }
+                    let mut dmg = amount;
+                    if t.kind == TowerKind::Outer && self.tick < OUTER_TOWER_SHIELD_END_TICK {
+                        dmg *= 0.60; // 40% damage reduction shield before 4:30
+                    }
+                    let dealt = dmg.min(t.hp);
+                    t.hp -= dealt;
+                    actual_dealt = dealt;
+                    let tteam = t.team;
+                    let tpos = t.pos;
+                    if t.hp <= 0.0 {
+                        t.alive = false;
+                        self.events.push(VisualEvent::Explosion { pos: tpos, radius: 95.0, team: tteam.enemy() });
+                        self.events.push(VisualEvent::Banner {
+                            kind: BannerKind::TowerDestroyed,
+                            team: tteam.enemy(),
+                        });
+                        // Team XP bonus on tower destruction
+                        for hi in 0..6 {
+                            if self.heroes[hi].team == tteam.enemy() {
+                                self.grant_hero_xp_with_catchup(hi, 140.0);
+                            }
+                        }
+                    }
+                }
+            }
+            TargetId::Core(ci) => {
+                let team = if ci == 0 { Team::Blue } else { Team::Red };
+                let mult = self.core_damage_multiplier(team);
+                if mult <= 0.0 || !self.cores[ci].alive {
+                    return 0.0;
+                }
+                let dealt = (amount * mult).min(self.cores[ci].hp);
+                self.cores[ci].hp -= dealt;
+                actual_dealt = dealt;
+                if self.cores[ci].hp <= 0.0 {
+                    self.cores[ci].alive = false;
+                }
+            }
+            TargetId::Summon(si) => {
+                if let Some(s) = self.summons.get_mut(si) {
+                    if !s.alive { return 0.0; }
+                    let dealt = amount.min(s.hp);
+                    s.hp -= dealt;
+                    actual_dealt = dealt;
+                    if s.hp <= 0.0 {
+                        s.alive = false;
+                    }
+                }
+            }
+        }
+
+        // Omnivamp healing for attacker
+        if let Some(ai) = attacker {
+            let vamp = self.heroes[ai].stats.omnivamp;
+            if vamp > 0.0 && actual_dealt > 0.0 {
+                self.heal_hero(ai, actual_dealt * vamp);
+            }
+        }
+        actual_dealt
+    }
+
+    fn handle_hero_death(&mut self, victim_idx: usize, killer: Option<usize>) {
+        let killer_idx = killer.or(self.heroes[victim_idx].last_hit_by);
+        let victim_id = self.heroes[victim_idx].id;
+        let victim_lvl = self.heroes[victim_idx].level;
+        let victim_team = self.heroes[victim_idx].team;
+        let respawn = self.respawn_duration_ticks();
+
+        {
+            let v = &mut self.heroes[victim_idx];
+            v.alive = false;
+            v.hp = 0.0;
+            v.deaths += 1;
+            v.respawn_ticks = respawn;
+            v.dash = None;
+            v.mirror = None;
+            v.furnace_ticks = 0;
+            v.overdrive_ticks = 0;
+        }
+
+        if let Some(ki) = killer_idx {
+            if self.heroes[ki].team != victim_team {
+                self.heroes[ki].kills += 1;
+                let kill_xp = 120.0 + 35.0 * victim_lvl as f32;
+                self.grant_hero_xp_with_catchup(ki, kill_xp);
+                // Pan S3 Lv.3R Reset on kill
+                if self.heroes[ki].id == HeroId::Pan
+                    && self.heroes[ki].upgrades[2].has_t3(UpgradeChoice::Right)
+                {
+                    self.heroes[ki].skill_charges[2] = self.heroes[ki].skill_max_charges[2];
+                    self.heroes[ki].skill_cd_ticks[2] = 0;
+                    let heal = self.heroes[ki].max_hp * 0.15;
+                    self.heal_hero(ki, heal);
+                }
+            }
+        }
+        self.events.push(VisualEvent::Banner {
+            kind: BannerKind::HeroSlain(victim_id),
+            team: victim_team.enemy(),
         });
     }
 
-    fn step_followups(&mut self) {
-        let mut ready = Vec::new();
-        for f in &mut self.followups {
-            f.delay_ticks = f.delay_ticks.saturating_sub(1);
-        }
-        let mut i = 0;
-        while i < self.followups.len() {
-            if self.followups[i].delay_ticks == 0 {
-                ready.push(self.followups.swap_remove(i));
-            } else {
-                i += 1;
+    fn grant_hero_xp_with_catchup(&mut self, hero_idx: usize, base_xp: f32) {
+        let avg = self.average_hero_level();
+        let mult = if (self.heroes[hero_idx].level as f32) < avg - 0.25 {
+            1.20
+        } else {
+            1.0
+        };
+        self.heroes[hero_idx].add_xp(base_xp * mult);
+    }
+
+    fn grant_shared_xp(&mut self, team: Team, pos: Vec2, base_xp: f32) {
+        let mut nearby = [0usize; 3];
+        let mut count = 0usize;
+        for i in 0..6 {
+            if self.heroes[i].alive
+                && self.heroes[i].team == team
+                && self.heroes[i].pos.dist(pos) <= 520.0
+            {
+                nearby[count] = i;
+                count += 1;
             }
         }
-        for f in ready {
-            if !self.heroes[f.owner_hero].alive {
+        let share = match count {
+            0 => return,
+            1 => 1.0,
+            2 => 0.65,
+            _ => 0.48,
+        };
+        for &hi in &nearby[..count] {
+            self.grant_hero_xp_with_catchup(hi, base_xp * share);
+        }
+    }
+
+    fn update_tethers(&mut self) {
+        let mut i = 0;
+        while i < self.tethers.len() {
+            let t = &mut self.tethers[i];
+            let owner = t.owner;
+            let target = t.target_hero;
+            if !self.heroes[owner].alive || !self.heroes[target].alive {
+                self.tethers.swap_remove(i);
                 continue;
             }
-            let team = self.heroes[f.owner_hero].team;
-            let pos = self.heroes[f.owner_hero].pos;
-            let candidates = self.enemy_candidates(team);
-            match f.kind {
-                FollowupKind::PanFanWave { .. } => {
-                    let up = self.heroes[f.owner_hero].upgrades[0];
-                    let range = effective_skill_range(HeroId::Pan, 0, &up);
-                    let fallback = self.map.core_pos(team.enemy()).sub(pos).normalize_or(Vec2::new(1.0, 0.0));
-                    let dir = select_best_target(pos, range, &candidates)
-                        .map(|t| t.pos.sub(pos).normalize_or(fallback))
-                        .unwrap_or(fallback);
-                    let slow = if up.has_t2(UpgradeChoice::Right) { 50 } else { 90 };
-                    self.spawn_pan_fan(f.owner_hero, pos, dir, range, 0.34, 88.0, slow, 0.0);
-                }
-                FollowupKind::JingSecondSlash => {
-                    let up = self.heroes[f.owner_hero].upgrades[0];
-                    let range = effective_skill_range(HeroId::Jing, 0, &up) * 0.85;
-                    let dir = self.heroes[f.owner_hero].facing;
-                    self.telegraphs.push(Telegraph {
-                        owner_hero: f.owner_hero,
-                        team,
-                        origin: pos,
-                        shape: TelegraphShape::Fan { dir, radius: range, half_angle: 0.52 },
-                        total_ticks: 12,
-                        remaining_ticks: 12,
-                        damage: 95.0,
-                        slow_ticks: 0,
-                        slow_factor: 1.0,
-                        root_ticks: 0,
-                        push_away: 0.0,
-                        echo_radius: 0.0,
-                        shield_on_hit: 0.0,
-                        splash_on_hero_hit: false,
-                        spawn_slow_zone_ticks: 0,
-                    });
-                }
-                FollowupKind::EchoCircle { pos: p, radius, damage } => {
-                    self.deal_aoe_circle(f.owner_hero, team, p, radius, damage, 45, 0.78, 0, 0.0);
+            let dist = self.heroes[owner].pos.dist(self.heroes[target].pos);
+            if dist > t.max_range {
+                self.tethers.swap_remove(i);
+                continue;
+            }
+            t.elapsed_ticks += 1;
+            t.remaining_ticks = t.remaining_ticks.saturating_sub(1);
+            let tick_dmg = t.dps * 0.25;
+            let do_tick = self.tick % 15 == 0;
+            let snap_now = t.snap_root_and_burst && t.elapsed_ticks == 150;
+            let done = t.remaining_ticks == 0;
+
+            if do_tick {
+                let dealt = self.apply_damage(Some(owner), TargetId::Hero(target), tick_dmg);
+                if dealt > 0.0 {
+                    self.heal_hero(owner, dealt);
                 }
             }
-        }
-    }
-
-    fn step_telegraphs(&mut self) {
-        let mut fired = Vec::new();
-        for t in &mut self.telegraphs {
-            t.remaining_ticks = t.remaining_ticks.saturating_sub(1);
-        }
-        let mut i = 0;
-        while i < self.telegraphs.len() {
-            if self.telegraphs[i].remaining_ticks == 0 {
-                fired.push(self.telegraphs.swap_remove(i));
+            if snap_now {
+                if !self.heroes[target].is_cc_immune() {
+                    self.heroes[target].root_ticks = self.heroes[target].root_ticks.max(78);
+                }
+                self.apply_damage(Some(owner), TargetId::Hero(target), 190.0 * self.heroes[owner].stats.skill_dmg_mult);
+                self.events.push(VisualEvent::Explosion {
+                    pos: self.heroes[target].pos,
+                    radius: 85.0,
+                    team: self.heroes[owner].team,
+                });
+            }
+            if done {
+                self.tethers.swap_remove(i);
             } else {
                 i += 1;
             }
         }
+    }
 
-        for t in fired {
-            let fx_rad = match t.shape {
-                TelegraphShape::Circle { radius } => radius,
-                TelegraphShape::Fan { radius, .. } => radius * 0.72,
-            };
-            self.events.push(VisualEvent::Explosion {
-                pos: t.origin,
-                radius: fx_rad,
-                team: t.team,
-            });
-            let candidates = self.enemy_candidates(t.team);
-            let mut hit_any = false;
-            let mut first_hero_pos: Option<Vec2> = None;
-
-            for c in &candidates {
-                let inside = match t.shape {
-                    TelegraphShape::Circle { radius } => {
-                        let r = radius + c.radius;
-                        t.origin.dist_sq(c.pos) <= r * r
-                    }
+    fn update_telegraphs(&mut self) {
+        let mut triggered = Vec::new();
+        let mut i = 0;
+        while i < self.telegraphs.len() {
+            if self.telegraphs[i].delay_ticks > 1 {
+                self.telegraphs[i].delay_ticks -= 1;
+                i += 1;
+            } else {
+                triggered.push(self.telegraphs.swap_remove(i));
+            }
+        }
+        for tg in triggered {
+            let candidates = self.enemy_candidates(tg.team);
+            let mut hero_hits = 0usize;
+            for c in candidates {
+                let hit = match tg.shape {
+                    TelegraphShape::Circle { radius } => c.pos.dist(tg.origin) <= radius + c.radius,
                     TelegraphShape::Fan { dir, radius, half_angle } => {
-                        let delta = c.pos.sub(t.origin);
-                        let d_sq = delta.len_sq();
-                        let r = radius + c.radius;
-                        if d_sq > r * r {
+                        let d = c.pos.sub(tg.origin);
+                        let dist = d.len();
+                        if dist > radius + c.radius {
                             false
-                        } else if d_sq < 1e-4 {
+                        } else if dist < 1e-3 {
                             true
                         } else {
-                            let cos_a = delta.normalize_or(dir).dot(dir);
-                            cos_a >= half_angle.cos()
+                            d.scale(1.0 / dist).dot(dir) >= half_angle.cos()
                         }
                     }
                 };
-                if inside {
-                    hit_any = true;
-                    self.apply_damage(Some(t.owner_hero), c.id, t.damage);
-                    if t.slow_ticks > 0 {
-                        self.apply_slow(c.id, t.slow_ticks, t.slow_factor);
-                    }
-                    if t.root_ticks > 0 {
-                        self.apply_root(c.id, t.root_ticks);
-                    }
-                    if t.push_away > 0.0 {
-                        if let TargetId::Hero(hi) = c.id {
-                            let away = c.pos.sub(t.origin).normalize_or(Vec2::new(1.0, 0.0));
-                            let (np, _) = self.map.resolve_position(
-                                self.heroes[hi].pos.add(away.scale(t.push_away)),
-                                self.heroes[hi].radius,
-                            );
-                            self.heroes[hi].pos = np;
+                if !hit {
+                    continue;
+                }
+                let mut dmg = tg.damage;
+                if matches!(c.id, TargetId::Tower(_) | TargetId::Core(_)) {
+                    dmg *= tg.structure_mult;
+                }
+                if tg.execute_missing_hp_scale > 0.0 && c.max_hp > 0.0 {
+                    let missing_pct = ((c.max_hp - c.hp) / c.max_hp).clamp(0.0, 1.0) * 100.0;
+                    dmg *= 1.0 + missing_pct * tg.execute_missing_hp_scale;
+                }
+                self.apply_damage(Some(tg.owner), c.id, dmg);
+                if let TargetId::Hero(ti) = c.id {
+                    hero_hits += 1;
+                    if !self.heroes[ti].is_cc_immune() {
+                        if tg.slow_ticks > 0 {
+                            self.heroes[ti].slow_ticks = self.heroes[ti].slow_ticks.max(tg.slow_ticks);
+                            self.heroes[ti].slow_factor = self.heroes[ti].slow_factor.min(tg.slow_factor);
+                        }
+                        if tg.root_ticks > 0 {
+                            self.heroes[ti].root_ticks = self.heroes[ti].root_ticks.max(tg.root_ticks);
+                        }
+                        if tg.knockup_ticks > 0 {
+                            self.heroes[ti].knockup_ticks = self.heroes[ti].knockup_ticks.max(tg.knockup_ticks);
+                        }
+                        if tg.pull_to_center {
+                            let to_c = tg.origin.sub(self.heroes[ti].pos);
+                            let pull = to_c.scale(0.55);
+                            let (pr, _) = self.resolve_entity_pos(self.heroes[ti].pos.add(pull), self.heroes[ti].radius, self.heroes[ti].team);
+                            self.heroes[ti].pos = pr;
+                        } else if tg.knockback > 0.0 {
+                            let away = self.heroes[ti].pos.sub(tg.origin).normalize_or(Vec2::new(1.0, 0.0));
+                            let (pr, _) = self.resolve_entity_pos(self.heroes[ti].pos.add(away.scale(tg.knockback)), self.heroes[ti].radius, self.heroes[ti].team);
+                            self.heroes[ti].pos = pr;
                         }
                     }
-                    if t.echo_radius > 0.0 && c.is_hero {
-                        self.followups.push(PendingFollowup {
-                            owner_hero: t.owner_hero,
-                            delay_ticks: 30,
-                            kind: FollowupKind::EchoCircle {
-                                pos: c.pos,
-                                radius: t.echo_radius,
-                                damage: t.damage * 0.55,
-                            },
-                        });
-                    }
-                    if c.is_hero && first_hero_pos.is_none() {
-                        first_hero_pos = Some(c.pos);
-                    }
                 }
             }
-
-            if hit_any && t.shield_on_hit > 0.0 && self.heroes[t.owner_hero].alive {
-                self.heroes[t.owner_hero].grant_shield(t.shield_on_hit, 120);
+            if hero_hits > 0 && tg.heal_per_hero_max_hp_pct > 0.0 {
+                let heal = self.heroes[tg.owner].max_hp * tg.heal_per_hero_max_hp_pct * hero_hits as f32;
+                self.heal_hero(tg.owner, heal);
             }
-            if t.splash_on_hero_hit {
-                if let Some(hp_pos) = first_hero_pos {
-                    self.deal_aoe_circle(t.owner_hero, t.team, hp_pos, 115.0, 62.0, 0, 1.0, 0, 0.0);
-                }
-            }
-            if t.spawn_slow_zone_ticks > 0 {
-                let r = match t.shape {
-                    TelegraphShape::Circle { radius } => radius,
-                    TelegraphShape::Fan { radius, .. } => radius * 0.7,
-                };
-                self.zones.push(GroundZone {
-                    owner_hero: t.owner_hero,
-                    team: t.team,
-                    pos: t.origin,
-                    radius: r,
-                    remaining_ticks: t.spawn_slow_zone_ticks,
-                    kind: ZoneKind::EnemySlow,
+            if hero_hits > 0 && tg.spawn_second_verdict {
+                self.telegraphs.push(Telegraph {
+                    delay_ticks: 42,
+                    total_delay_ticks: 42,
+                    damage: tg.damage * 0.75,
+                    spawn_second_verdict: false,
+                    ..tg.clone()
                 });
             }
+            if let Some(zt) = tg.spawn_zone {
+                self.zones.push(Zone {
+                    owner: tg.owner,
+                    team: tg.team,
+                    kind: zt.kind,
+                    pos: tg.origin,
+                    radius: zt.radius,
+                    remaining_ticks: zt.duration_ticks,
+                    dps: zt.dps,
+                    slow_factor: zt.slow_factor,
+                    ally_ms_bonus: 0.0,
+                    ally_haste: false,
+                    blocks_enemy_projectiles: false,
+                    follow_hero: None,
+                    dwell_root_limit: zt.dwell_root_limit,
+                    dwell_root_duration: zt.dwell_root_duration,
+                    dwell_timers: [0; 6],
+                    end_knockup: false,
+                    heal_per_sec: 0.0,
+                });
+            }
+            if tg.spawn_wall_ticks > 0 {
+                self.temp_walls.push(TempWall {
+                    owner: tg.owner,
+                    team: tg.team,
+                    rect: WallRect::new(tg.origin.x - 45.0, tg.origin.y - 45.0, 90.0, 90.0),
+                    center: tg.origin,
+                    remaining_ticks: tg.spawn_wall_ticks,
+                    corrosive: false,
+                    ally_gate: false,
+                    shatter_dmg: 0.0,
+                    hit_cooldowns: [0; 6],
+                });
+            }
+            let r = match tg.shape {
+                TelegraphShape::Circle { radius } => radius,
+                TelegraphShape::Fan { radius, .. } => radius,
+            };
+            self.events.push(VisualEvent::Explosion { pos: tg.origin, radius: r, team: tg.team });
         }
     }
 
-    fn step_projectiles(&mut self) {
+    fn update_projectiles(&mut self) {
         let mut i = 0;
         while i < self.projectiles.len() {
             let step_dist = self.projectiles[i].speed * DT;
             let next_pos = self.projectiles[i].pos.add(self.projectiles[i].dir.scale(step_dist));
             self.projectiles[i].pos = next_pos;
             self.projectiles[i].remaining_dist -= step_dist;
-            if self.map.hits_wall(next_pos, self.projectiles[i].radius * 0.55) {
+            self.projectiles[i].traveled_dist += step_dist;
+
+            let p_team = self.projectiles[i].team;
+            let p_pos = self.projectiles[i].pos;
+            let p_rad = self.projectiles[i].radius;
+            let wall_pierce = self.projectiles[i].wall_pierce;
+
+            // Check enemy windwall block
+            let blocked_by_windwall = !wall_pierce
+                && self.zones.iter().any(|z| {
+                    z.blocks_enemy_projectiles && z.team != p_team && z.pos.dist(p_pos) <= z.radius
+                });
+            if blocked_by_windwall {
                 self.projectiles.swap_remove(i);
                 continue;
             }
 
-            let owner = self.projectiles[i].owner_hero;
-            let team = self.projectiles[i].team;
-            let rad = self.projectiles[i].radius;
-            let dmg = self.projectiles[i].damage;
-            let slow = self.projectiles[i].slow_ticks;
+            // Check wall collision
+            if !wall_pierce && self.hits_any_wall(p_pos, p_rad, p_team) {
+                self.projectiles.swap_remove(i);
+                continue;
+            }
 
-            let candidates = self.enemy_candidates(team);
+            // Lan S1 Lv.2R Breeze Heal: heal allies passed
+            if self.projectiles[i].heal_allies_passed > 0.0 {
+                let owner = self.projectiles[i].owner;
+                let heal_amt = self.projectiles[i].heal_allies_passed * self.heroes[owner].stats.heal_shield_power;
+                for hi in 0..6 {
+                    if hi != owner && self.heroes[hi].alive && self.heroes[hi].team == p_team {
+                        let tid = TargetId::Hero(hi);
+                        if !self.projectiles[i].hit_targets.contains(&tid)
+                            && self.heroes[hi].pos.dist(p_pos) <= p_rad + self.heroes[hi].radius
+                        {
+                            self.projectiles[i].hit_targets.push(tid);
+                            self.heal_hero(hi, heal_amt);
+                        }
+                    }
+                }
+            }
+
+            // Enemy hit checks
+            let candidates = self.enemy_candidates(p_team);
+            let mut destroy = self.projectiles[i].remaining_dist <= 0.0;
             for c in candidates {
+                if self.projectiles[i].hero_only && !matches!(c.id, TargetId::Hero(_) | TargetId::Camp(_) | TargetId::Boss) {
+                    continue;
+                }
                 if self.projectiles[i].hit_targets.contains(&c.id) {
                     continue;
                 }
-                let r = rad + c.radius;
-                if next_pos.dist_sq(c.pos) <= r * r {
+                if c.pos.dist(p_pos) <= p_rad + c.radius {
                     self.projectiles[i].hit_targets.push(c.id);
+                    let owner = self.projectiles[i].owner;
+                    let mut dmg = self.projectiles[i].damage;
+                    if self.projectiles[i].distance_bonus_max > 0.0 {
+                        let bonus = (self.projectiles[i].traveled_dist / 1000.0).min(1.0) * self.projectiles[i].distance_bonus_max;
+                        dmg *= 1.0 + bonus;
+                    }
+                    // Li S1 Lv.3R Shatter bonus vs slowed/rooted
+                    if self.projectiles[i].shatter_pct_max_hp > 0.0 {
+                        if let TargetId::Hero(ti) = c.id {
+                            if self.heroes[ti].slow_ticks > 0 || self.heroes[ti].root_ticks > 0 {
+                                dmg += self.heroes[ti].max_hp * self.projectiles[i].shatter_pct_max_hp;
+                            }
+                        }
+                    }
                     self.apply_damage(Some(owner), c.id, dmg);
-                    if slow > 0 {
-                        self.apply_slow(c.id, slow, 0.72);
+
+                    // Cen S1 Lv.3R Detonate every 3 arrows
+                    if self.projectiles[i].cen_arrow_stack {
+                        self.heroes[owner].cen_arrow_stacks += 1;
+                        if self.heroes[owner].cen_arrow_stacks >= 3 {
+                            self.heroes[owner].cen_arrow_stacks = 0;
+                            let blast_cands = self.enemy_candidates(p_team);
+                            for bc in blast_cands {
+                                if bc.pos.dist(c.pos) <= 135.0 + bc.radius {
+                                    self.apply_damage(Some(owner), bc.id, 140.0 * self.heroes[owner].stats.skill_dmg_mult);
+                                }
+                            }
+                            self.events.push(VisualEvent::Explosion { pos: c.pos, radius: 135.0, team: p_team });
+                        }
+                    }
+
+                    // Hook shield
+                    if self.projectiles[i].hook_shield_amount > 0.0 {
+                        let sh = self.projectiles[i].hook_shield_amount;
+                        self.heroes[owner].grant_shield(sh, 210);
+                    }
+
+                    if let TargetId::Hero(ti) = c.id {
+                        if self.projectiles[i].slow_ticks > 0 && !self.heroes[ti].is_cc_immune() {
+                            self.heroes[ti].slow_ticks = self.heroes[ti].slow_ticks.max(self.projectiles[i].slow_ticks);
+                            self.heroes[ti].slow_factor = self.heroes[ti].slow_factor.min(self.projectiles[i].slow_factor);
+                        }
+                        if self.projectiles[i].apply_frost_stack {
+                            self.heroes[ti].frost_stacks += 1;
+                            self.heroes[ti].frost_decay_ticks = 240;
+                            if self.heroes[ti].frost_stacks >= 3 {
+                                self.heroes[ti].frost_stacks = 0;
+                                if !self.heroes[ti].is_cc_immune() {
+                                    self.heroes[ti].root_ticks = self.heroes[ti].root_ticks.max(60);
+                                }
+                            }
+                        }
+                        if self.projectiles[i].knockback > 0.0 && !self.heroes[ti].is_cc_immune() {
+                            let push = self.projectiles[i].dir.scale(self.projectiles[i].knockback);
+                            let (pr, hit_w) = self.resolve_entity_pos(self.heroes[ti].pos.add(push), self.heroes[ti].radius, self.heroes[ti].team);
+                            self.heroes[ti].pos = pr;
+                            if hit_w && self.projectiles[i].wall_slam_stun_ticks > 0 {
+                                self.heroes[ti].root_ticks = self.heroes[ti].root_ticks.max(self.projectiles[i].wall_slam_stun_ticks);
+                                let bonus = self.projectiles[i].wall_slam_bonus_dmg;
+                                self.apply_damage(Some(owner), TargetId::Hero(ti), bonus);
+                            }
+                        }
+                        if self.projectiles[i].hook_pull_target && !self.heroes[ti].is_cc_immune() {
+                            let pull_to = self.heroes[owner].pos.add(self.projectiles[i].dir.scale(52.0));
+                            let (pr, _) = self.resolve_entity_pos(pull_to, self.heroes[ti].radius, self.heroes[ti].team);
+                            self.heroes[ti].pos = pr;
+                        } else if self.projectiles[i].hook_pull_self {
+                            let dive_dir = c.pos.sub(self.heroes[owner].pos).normalize_or(self.projectiles[i].dir);
+                            let dist = c.pos.dist(self.heroes[owner].pos).max(40.0);
+                            let ticks = ((dist / 780.0) * TICK_RATE as f32).round().clamp(6.0, 28.0) as u16;
+                            self.heroes[owner].dash = Some(DashState {
+                                dir: dive_dir,
+                                speed: 780.0,
+                                remaining_ticks: ticks,
+                                hit_radius: 45.0,
+                                path_damage: 0.0,
+                                stop_on_hero: false,
+                                cc_immune: false,
+                                damage_reduction: 0.0,
+                                knockback: 0.0,
+                                knockup_ticks: 0,
+                                root_on_pass_ticks: 0,
+                                expose_debuff_ticks: 0,
+                                pierce_dmg_ramp: 0.0,
+                                end_slow_radius: 0.0,
+                                end_slow_ticks: 0,
+                                end_slow_factor: 1.0,
+                                end_shockwave_damage: 0.0,
+                                end_knockup_radius: 150.0,
+                                end_knockup_ticks: 42,
+                                end_speed_boost_ticks: 0,
+                                end_speed_boost_factor: 1.0,
+                                blood_mirror_vamp: false,
+                                frenzy_on_hero_hit: false,
+                                hit_targets: Vec::new(),
+                            });
+                        }
+                    }
+
+                    if self.projectiles[i].pierce_left > 0 {
+                        self.projectiles[i].pierce_left -= 1;
+                    } else {
+                        destroy = true;
+                        break;
                     }
                 }
             }
 
-            if self.projectiles[i].remaining_dist <= 0.0 {
-                if self.projectiles[i].boomerang && !self.projectiles[i].returning {
-                    self.projectiles[i].returning = true;
-                    self.projectiles[i].dir = self.projectiles[i].dir.scale(-1.0);
-                    self.projectiles[i].remaining_dist = 320.0;
-                    self.projectiles[i].hit_targets.clear();
-                    i += 1;
-                } else {
-                    self.projectiles.swap_remove(i);
+            if destroy {
+                if self.projectiles[i].spawn_laser_trail {
+                    self.zones.push(Zone {
+                        owner: self.projectiles[i].owner,
+                        team: p_team,
+                        kind: ZoneKind::Magma,
+                        pos: p_pos,
+                        radius: 110.0,
+                        remaining_ticks: 180,
+                        dps: 50.0,
+                        slow_factor: 0.65,
+                        ally_ms_bonus: 0.0,
+                        ally_haste: false,
+                        blocks_enemy_projectiles: false,
+                        follow_hero: None,
+                        dwell_root_limit: 0,
+                        dwell_root_duration: 0,
+                        dwell_timers: [0; 6],
+                        end_knockup: false,
+                        heal_per_sec: 0.0,
+                    });
                 }
+                self.projectiles.swap_remove(i);
             } else {
                 i += 1;
             }
         }
     }
 
-    fn step_zones(&mut self) {
+    fn update_zones(&mut self) {
         let mut i = 0;
         while i < self.zones.len() {
-            self.zones[i].remaining_ticks = self.zones[i].remaining_ticks.saturating_sub(1);
-            let mut remove = self.zones[i].remaining_ticks == 0;
+            if let Some(fh) = self.zones[i].follow_hero {
+                if self.heroes[fh].alive {
+                    self.zones[i].pos = self.heroes[fh].pos;
+                }
+            }
 
-            let z_owner = self.zones[i].owner_hero;
-            let z_team = self.zones[i].team;
             let z_pos = self.zones[i].pos;
             let z_rad = self.zones[i].radius;
-            let z_kind = self.zones[i].kind;
+            let z_team = self.zones[i].team;
+            let z_owner = self.zones[i].owner;
+            let z_dps = self.zones[i].dps;
+            let z_slow = self.zones[i].slow_factor;
+            let z_ally_ms = self.zones[i].ally_ms_bonus;
+            let z_ally_haste = self.zones[i].ally_haste;
+            let z_heal = self.zones[i].heal_per_sec;
+            let dwell_limit = self.zones[i].dwell_root_limit;
+            let dwell_dur = self.zones[i].dwell_root_duration;
 
-            match z_kind {
-                ZoneKind::EnemySlow => {
-                    for h in &mut self.heroes {
-                        if h.alive && h.team != z_team && h.pos.dist_sq(z_pos) <= (z_rad + h.radius).powi(2) {
-                            h.slow_ticks = h.slow_ticks.max(15);
-                            h.slow_factor = h.slow_factor.min(0.72);
+            // Apply zone effects to heroes
+            for hi in 0..6 {
+                if !self.heroes[hi].alive {
+                    continue;
+                }
+                let inside = self.heroes[hi].pos.dist(z_pos) <= z_rad + self.heroes[hi].radius;
+                if self.heroes[hi].team == z_team {
+                    if inside {
+                        if z_ally_ms > 0.0 {
+                            self.heroes[hi].speed_boost_ticks = self.heroes[hi].speed_boost_ticks.max(10);
+                            self.heroes[hi].speed_boost_factor = self.heroes[hi].speed_boost_factor.max(1.0 + z_ally_ms);
+                        }
+                        if z_ally_haste {
+                            self.heroes[hi].haste_zone_active = true;
+                        }
+                        if z_heal > 0.0 && self.tick % 15 == 0 {
+                            self.heal_hero(hi, z_heal * 0.25);
                         }
                     }
-                }
-                ZoneKind::AllyShieldAura => {
-                    if self.tick % 20 == 0 {
-                        for h in &mut self.heroes {
-                            if h.alive && h.team == z_team && h.pos.dist_sq(z_pos) <= (z_rad + h.radius).powi(2) {
-                                h.grant_shield(85.0, 90);
-                            }
-                        }
+                } else if inside {
+                    if z_slow < 1.0 && !self.heroes[hi].is_cc_immune() {
+                        self.heroes[hi].slow_ticks = self.heroes[hi].slow_ticks.max(12);
+                        self.heroes[hi].slow_factor = self.heroes[hi].slow_factor.min(z_slow);
                     }
-                }
-                ZoneKind::RootTrap { arm_ticks, root_ticks, bonus_damage } => {
-                    if arm_ticks > 0 {
-                        self.zones[i].kind = ZoneKind::RootTrap {
-                            arm_ticks: arm_ticks - 1,
-                            root_ticks,
-                            bonus_damage,
-                        };
-                    } else {
-                        let mut triggered_hero = None;
-                        for h in &self.heroes {
-                            if h.alive && h.team != z_team && h.pos.dist_sq(z_pos) <= (z_rad + h.radius).powi(2) {
-                                triggered_hero = Some(h.index);
-                                break;
-                            }
-                        }
-                        if let Some(hi) = triggered_hero {
-                            self.apply_damage(Some(z_owner), TargetId::Hero(hi), bonus_damage);
-                            self.apply_root(TargetId::Hero(hi), root_ticks);
-                            remove = true;
+                    if dwell_limit > 0 {
+                        self.zones[i].dwell_timers[hi] = self.zones[i].dwell_timers[hi].saturating_add(1);
+                        if self.zones[i].dwell_timers[hi] == dwell_limit && !self.heroes[hi].is_cc_immune() {
+                            self.heroes[hi].root_ticks = self.heroes[hi].root_ticks.max(dwell_dur);
                         }
                     }
                 }
             }
 
-            if remove {
+            if z_dps > 0.0 && self.tick % 15 == 0 {
+                let cands = self.enemy_candidates(z_team);
+                for c in cands {
+                    if c.pos.dist(z_pos) <= z_rad + c.radius {
+                        self.apply_damage(Some(z_owner), c.id, z_dps * 0.25);
+                    }
+                }
+            }
+
+            if self.zones[i].remaining_ticks > 1 {
+                self.zones[i].remaining_ticks -= 1;
+                i += 1;
+            } else {
+                let end_ku = self.zones[i].end_knockup;
                 self.zones.swap_remove(i);
+                if end_ku {
+                    for hi in 0..6 {
+                        if self.heroes[hi].alive && self.heroes[hi].team != z_team && self.heroes[hi].pos.dist(z_pos) <= z_rad {
+                            if !self.heroes[hi].is_cc_immune() {
+                                self.heroes[hi].knockup_ticks = self.heroes[hi].knockup_ticks.max(48);
+                                let away = self.heroes[hi].pos.sub(z_pos).normalize_or(Vec2::new(1.0, 0.0));
+                                let (pr, _) = self.resolve_entity_pos(self.heroes[hi].pos.add(away.scale(110.0)), self.heroes[hi].radius, self.heroes[hi].team);
+                                self.heroes[hi].pos = pr;
+                            }
+                        }
+                    }
+                    self.events.push(VisualEvent::Explosion { pos: z_pos, radius: z_rad, team: z_team });
+                }
+            }
+        }
+    }
+
+    fn update_traps(&mut self) {
+        let mut i = 0;
+        while i < self.traps.len() {
+            if self.traps[i].arm_ticks > 0 {
+                self.traps[i].arm_ticks -= 1;
+                i += 1;
+                continue;
+            }
+            if self.traps[i].remaining_ticks == 0 {
+                self.traps.swap_remove(i);
+                continue;
+            }
+            self.traps[i].remaining_ticks -= 1;
+
+            let tpos = self.traps[i].pos;
+            let trad = self.traps[i].radius;
+            let tteam = self.traps[i].team;
+            let mut triggered_hero = None;
+            for hi in 0..6 {
+                if self.heroes[hi].alive && self.heroes[hi].team != tteam && self.heroes[hi].pos.dist(tpos) <= trad + self.heroes[hi].radius {
+                    triggered_hero = Some(hi);
+                    break;
+                }
+            }
+            if let Some(ti) = triggered_hero {
+                let trap = self.traps.swap_remove(i);
+                self.apply_damage(Some(trap.owner), TargetId::Hero(ti), trap.damage);
+                if !self.heroes[ti].is_cc_immune() {
+                    self.heroes[ti].root_ticks = self.heroes[ti].root_ticks.max(trap.root_ticks);
+                }
+                if trap.shred_debuff {
+                    self.heroes[ti].vulnerable_ticks = self.heroes[ti].vulnerable_ticks.max(240);
+                    self.heroes[ti].vulnerable_mult = self.heroes[ti].vulnerable_mult.max(1.25);
+                }
+                if trap.spawn_snare_field {
+                    self.zones.push(Zone {
+                        owner: trap.owner,
+                        team: trap.team,
+                        kind: ZoneKind::Slow,
+                        pos: trap.pos,
+                        radius: 175.0,
+                        remaining_ticks: 240,
+                        dps: 0.0,
+                        slow_factor: 0.55,
+                        ally_ms_bonus: 0.0,
+                        ally_haste: false,
+                        blocks_enemy_projectiles: false,
+                        follow_hero: None,
+                        dwell_root_limit: 0,
+                        dwell_root_duration: 0,
+                        dwell_timers: [0; 6],
+                        end_knockup: false,
+                        heal_per_sec: 0.0,
+                    });
+                }
+                self.events.push(VisualEvent::Explosion { pos: trap.pos, radius: trad + 25.0, team: trap.team });
             } else {
                 i += 1;
             }
         }
     }
 
-    fn step_minions(&mut self) {
-        let count = self.minions.len();
-        for i in 0..count {
-            if !self.minions[i].alive {
-                continue;
+    fn update_temp_walls(&mut self) {
+        let mut i = 0;
+        while i < self.temp_walls.len() {
+            for cd in &mut self.temp_walls[i].hit_cooldowns {
+                if *cd > 0 { *cd -= 1; }
             }
-            self.minions[i].attack_cd_ticks = self.minions[i].attack_cd_ticks.saturating_sub(1);
-            self.minions[i].slow_ticks = self.minions[i].slow_ticks.saturating_sub(1);
-            self.minions[i].root_ticks = self.minions[i].root_ticks.saturating_sub(1);
+            let rect = self.temp_walls[i].rect;
+            let wteam = self.temp_walls[i].team;
+            let wowner = self.temp_walls[i].owner;
+            let corrosive = self.temp_walls[i].corrosive;
+            let ally_gate = self.temp_walls[i].ally_gate;
 
-            let team = self.minions[i].team;
-            let pos = self.minions[i].pos;
-            let candidates = self.enemy_candidates(team);
-            if let Some(t) = select_best_target(pos, 115.0, &candidates) {
-                if self.minions[i].attack_cd_ticks == 0 {
-                    self.minions[i].attack_cd_ticks = 60;
-                    self.apply_damage(None, t.id, 28.0);
+            for hi in 0..6 {
+                if !self.heroes[hi].alive { continue; }
+                let touching = rect.intersects_circle(self.heroes[hi].pos, self.heroes[hi].radius + 8.0);
+                if !touching { continue; }
+                if self.heroes[hi].team == wteam && ally_gate && self.temp_walls[i].hit_cooldowns[hi] == 0 {
+                    self.temp_walls[i].hit_cooldowns[hi] = 180;
+                    self.heroes[hi].grant_shield(160.0, 180);
+                    self.heroes[hi].speed_boost_ticks = self.heroes[hi].speed_boost_ticks.max(150);
+                    self.heroes[hi].speed_boost_factor = self.heroes[hi].speed_boost_factor.max(1.25);
+                } else if self.heroes[hi].team != wteam && corrosive && self.temp_walls[i].hit_cooldowns[hi] == 0 {
+                    self.temp_walls[i].hit_cooldowns[hi] = 90;
+                    self.apply_damage(Some(wowner), TargetId::Hero(hi), 90.0 * self.heroes[wowner].stats.skill_dmg_mult);
+                    if !self.heroes[hi].is_cc_immune() {
+                        self.heroes[hi].slow_ticks = self.heroes[hi].slow_ticks.max(90);
+                        self.heroes[hi].slow_factor = self.heroes[hi].slow_factor.min(0.60);
+                    }
                 }
-            } else if self.minions[i].root_ticks == 0 {
-                let wps = self.map.lane_waypoints(team, self.minions[i].lane);
-                let idx = self.minions[i].waypoint_idx.min(wps.len() - 1);
-                let goal = wps[idx];
-                if pos.dist_sq(goal) < 42.0 * 42.0 && idx + 1 < wps.len() {
-                    self.minions[i].waypoint_idx += 1;
-                }
-                let dir = goal.sub(pos).normalize_or(Vec2::ZERO);
-                let spd = if self.minions[i].slow_ticks > 0 { 85.0 } else { 118.0 };
-                let (np, _) = self.map.resolve_position(pos.add(dir.scale(spd * DT)), self.minions[i].radius);
-                self.minions[i].pos = np;
+            }
+
+            if self.temp_walls[i].remaining_ticks > 1 {
+                self.temp_walls[i].remaining_ticks -= 1;
+                i += 1;
+            } else {
+                self.temp_walls.swap_remove(i);
             }
         }
     }
 
-    fn step_camps_and_boss(&mut self) {
-        for ci in 0..self.camps.len() {
-            if !self.camps[ci].alive {
-                self.camps[ci].respawn_ticks = self.camps[ci].respawn_ticks.saturating_sub(1);
-                if self.camps[ci].respawn_ticks == 0 {
-                    self.camps[ci].alive = true;
-                    self.camps[ci].hp = self.camps[ci].max_hp;
-                }
+    fn update_summons(&mut self) {
+        let mut to_spawn = Vec::new();
+        let mut i = 0;
+        while i < self.summons.len() {
+            if !self.summons[i].alive || self.summons[i].remaining_ticks == 0 {
+                self.summons.swap_remove(i);
                 continue;
             }
-            self.camps[ci].attack_cd_ticks = self.camps[ci].attack_cd_ticks.saturating_sub(1);
-            if self.camps[ci].hp < self.camps[ci].max_hp && self.camps[ci].attack_cd_ticks == 0 {
-                let cpos = self.camps[ci].pos;
-                if let Some(hi) = self.nearest_hero(cpos, 180.0) {
+            self.summons[i].remaining_ticks -= 1;
+            if self.summons[i].attack_cd_ticks > 0 {
+                self.summons[i].attack_cd_ticks -= 1;
+            }
+
+            let owner = self.summons[i].owner;
+            let team = self.summons[i].team;
+            let kind = self.summons[i].kind;
+            let pos = self.summons[i].pos;
+            let range = self.summons[i].range;
+            let dmg = self.summons[i].damage;
+            let overdrive_mult = if self.heroes[owner].overdrive_ticks > 0 {
+                if self.heroes[owner].upgrades[2].has_t2(UpgradeChoice::Left) { 1.70 } else { 1.40 }
+            } else {
+                1.0
+            };
+
+            match kind {
+                SummonKind::Turret => {
+                    if self.summons[i].attack_cd_ticks == 0 {
+                        let cands = self.enemy_candidates(team);
+                        if let Some(t) = select_best_target(pos, range, &cands) {
+                            self.summons[i].shot_count = self.summons[i].shot_count.wrapping_add(1);
+                            let is_beam = self.summons[i].beam_every_3rd && self.summons[i].shot_count % 3 == 0;
+                            let slow_on_hit = self.summons[i].slow_on_hit;
+                            let shot_dmg = dmg * if is_beam { 1.80 } else { 1.0 } * self.heroes[owner].stats.summon_tower_mult;
+                            self.apply_damage(Some(owner), t.id, shot_dmg);
+                            if slow_on_hit {
+                                if let TargetId::Hero(ti) = t.id {
+                                    if !self.heroes[ti].is_cc_immune() {
+                                        self.heroes[ti].slow_ticks = self.heroes[ti].slow_ticks.max(90);
+                                        self.heroes[ti].slow_factor = self.heroes[ti].slow_factor.min(0.70);
+                                    }
+                                }
+                            }
+                            self.events.push(VisualEvent::AttackBeam { from: pos, to: t.pos, team, is_tower: false });
+                            self.summons[i].attack_cd_ticks = ((TICK_RATE as f32) / overdrive_mult).round().max(16.0) as u16;
+                        }
+                    }
+                }
+                SummonKind::BombBot | SummonKind::MiniBot => {
+                    let cands = self.enemy_candidates(team);
+                    if let Some(t) = select_best_target(pos, range, &cands) {
+                        let dir = t.pos.sub(pos).normalize_or(Vec2::new(1.0, 0.0));
+                        let spd = self.summons[i].move_speed * overdrive_mult;
+                        let (np, _) = self.resolve_entity_pos(pos.add(dir.scale(spd * DT)), self.summons[i].radius, team);
+                        self.summons[i].pos = np;
+                        if np.dist(t.pos) <= self.summons[i].radius + t.radius + 14.0 {
+                            let s = self.summons.swap_remove(i);
+                            self.detonate_bomb_bot(&s, &mut to_spawn);
+                            continue;
+                        }
+                    }
+                }
+            }
+            i += 1;
+        }
+        self.summons.extend(to_spawn);
+    }
+
+    fn detonate_bomb_bot(&mut self, bot: &Summon, to_spawn: &mut Vec<Summon>) {
+        let radius = if bot.kind == SummonKind::MiniBot { 85.0 } else { 125.0 };
+        let cands = self.enemy_candidates(bot.team);
+        for c in cands {
+            if c.pos.dist(bot.pos) <= radius + c.radius {
+                let mult = if matches!(c.id, TargetId::Minion(_) | TargetId::Tower(_) | TargetId::Core(_)) {
+                    bot.structure_mult
+                } else {
+                    1.0
+                };
+                self.apply_damage(Some(bot.owner), c.id, bot.damage * mult);
+            }
+        }
+        self.events.push(VisualEvent::Explosion { pos: bot.pos, radius, team: bot.team });
+
+        if bot.oil_slick_on_death {
+            self.zones.push(Zone {
+                owner: bot.owner,
+                team: bot.team,
+                kind: ZoneKind::OilSlick,
+                pos: bot.pos,
+                radius: 135.0,
+                remaining_ticks: 240,
+                dps: 0.0,
+                slow_factor: 0.60,
+                ally_ms_bonus: 0.0,
+                ally_haste: false,
+                blocks_enemy_projectiles: false,
+                follow_hero: None,
+                dwell_root_limit: 0,
+                dwell_root_duration: 0,
+                dwell_timers: [0; 6],
+                end_knockup: false,
+                heal_per_sec: 0.0,
+            });
+        }
+        if bot.split_on_death && bot.kind == SummonKind::BombBot {
+            for dx in [-28.0f32, 28.0] {
+                to_spawn.push(Summon {
+                    owner: bot.owner,
+                    team: bot.team,
+                    kind: SummonKind::MiniBot,
+                    pos: Vec2::new(bot.pos.x + dx, bot.pos.y),
+                    max_hp: 90.0,
+                    hp: 90.0,
+                    radius: 10.0,
+                    remaining_ticks: 240,
+                    attack_cd_ticks: 0,
+                    shot_count: 0,
+                    range: 360.0,
+                    damage: bot.damage * 0.5,
+                    move_speed: bot.move_speed * 1.15,
+                    beam_every_3rd: false,
+                    slow_on_hit: false,
+                    structure_mult: bot.structure_mult,
+                    split_on_death: false,
+                    oil_slick_on_death: false,
+                    alive: true,
+                });
+            }
+        }
+    }
+
+    fn update_minions(&mut self) {
+        let len = self.minions.len();
+        for idx in 0..len {
+            if !self.minions[idx].alive {
+                continue;
+            }
+            if self.minions[idx].attack_cd_ticks > 0 {
+                self.minions[idx].attack_cd_ticks -= 1;
+            }
+            let team = self.minions[idx].team;
+            let pos = self.minions[idx].pos;
+            let range = self.minions[idx].attack_range;
+
+            // Boss Tier-1 buff shields nearby allied minions
+            if self.team_boss_buffs[team.index()].tier >= 1 && self.tick % 60 == 0 {
+                let near_ally = self.heroes.iter().any(|h| h.alive && h.team == team && h.pos.dist(pos) < 320.0);
+                if near_ally {
+                    self.minions[idx].shield = self.minions[idx].shield.max(90.0);
+                }
+            }
+
+            // Pick closest enemy minion/hero/tower/core within aggro range
+            let cands = self.enemy_candidates(team);
+            let mut target: Option<(TargetCandidate, f32)> = None;
+            for c in cands {
+                if matches!(c.id, TargetId::Camp(_) | TargetId::Boss) {
+                    continue;
+                }
+                let d = pos.dist(c.pos);
+                if d <= range.max(220.0) + c.radius {
+                    if target.map_or(true, |(_, bd)| d < bd) {
+                        target = Some((c, d));
+                    }
+                }
+            }
+
+            if let Some((t, d)) = target {
+                if d <= range + t.radius {
+                    if self.minions[idx].attack_cd_ticks == 0 {
+                        let dmg = self.minions[idx].attack_damage;
+                        self.apply_damage(None, t.id, dmg);
+                        if matches!(self.minions[idx].kind, MinionKind::Ranged | MinionKind::Cannon | MinionKind::Siege | MinionKind::EmpoweredSiege) {
+                            self.events.push(VisualEvent::AttackBeam { from: pos, to: t.pos, team, is_tower: false });
+                        }
+                        self.minions[idx].attack_cd_ticks = 60;
+                    }
+                } else {
+                    let dir = t.pos.sub(pos).normalize_or(Vec2::ZERO);
+                    let spd = self.minions[idx].move_speed;
+                    let (np, _) = self.map.resolve_position(pos.add(dir.scale(spd * DT)), self.minions[idx].radius);
+                    self.minions[idx].pos = np;
+                }
+            } else {
+                let wps = self.map.lane_waypoints(team, self.minions[idx].lane);
+                let wi = self.minions[idx].waypoint_idx.min(wps.len() - 1);
+                let wp = wps[wi];
+                if pos.dist(wp) < 42.0 && wi + 1 < wps.len() {
+                    self.minions[idx].waypoint_idx += 1;
+                }
+                let dir = wp.sub(pos).normalize_or(Vec2::ZERO);
+                let spd = self.minions[idx].move_speed;
+                let (np, _) = self.map.resolve_position(pos.add(dir.scale(spd * DT)), self.minions[idx].radius);
+                self.minions[idx].pos = np;
+            }
+        }
+        self.minions.retain(|m| m.alive);
+    }
+
+    fn update_towers_and_cores(&mut self) {
+        for ti in 0..self.towers.len() {
+            if !self.towers[ti].alive {
+                continue;
+            }
+            if self.towers[ti].attack_cd_ticks > 0 {
+                self.towers[ti].attack_cd_ticks -= 1;
+                continue;
+            }
+            let team = self.towers[ti].team;
+            let pos = self.towers[ti].pos;
+            let range = self.towers[ti].attack_range;
+
+            // Towers prioritize enemy minions/summons inside range first, then heroes (classic MOBA dive rule)
+            let mut best_non_hero: Option<(TargetId, Vec2, f32)> = None;
+            for (mi, m) in self.minions.iter().enumerate() {
+                if m.alive && m.team != team {
+                    let d = pos.dist(m.pos);
+                    if d <= range + m.radius && best_non_hero.map_or(true, |(_, _, bd)| d < bd) {
+                        best_non_hero = Some((TargetId::Minion(mi), m.pos, d));
+                    }
+                }
+            }
+            if best_non_hero.is_none() {
+                for (si, s) in self.summons.iter().enumerate() {
+                    if s.alive && s.team != team {
+                        let d = pos.dist(s.pos);
+                        if d <= range + s.radius && best_non_hero.map_or(true, |(_, _, bd)| d < bd) {
+                            best_non_hero = Some((TargetId::Summon(si), s.pos, d));
+                        }
+                    }
+                }
+            }
+
+            if let Some((tid, tpos, _)) = best_non_hero {
+                let dmg = self.towers[ti].attack_damage;
+                self.towers[ti].last_hero_target = None;
+                self.towers[ti].ramp_stacks = 0;
+                self.towers[ti].attack_cd_ticks = 60;
+                self.apply_damage(None, tid, dmg);
+                self.events.push(VisualEvent::AttackBeam { from: pos, to: tpos, team, is_tower: true });
+            } else {
+                let mut best_hero: Option<(usize, Vec2, f32)> = None;
+                for h in &self.heroes {
+                    if h.alive && h.team != team {
+                        let d = pos.dist(h.pos);
+                        if d <= range + h.radius && best_hero.map_or(true, |(_, _, bd)| d < bd) {
+                            best_hero = Some((h.index, h.pos, d));
+                        }
+                    }
+                }
+                if let Some((hi, hpos, _)) = best_hero {
+                    if self.towers[ti].last_hero_target == Some(hi) {
+                        self.towers[ti].ramp_stacks = (self.towers[ti].ramp_stacks + 1).min(4);
+                    } else {
+                        self.towers[ti].last_hero_target = Some(hi);
+                        self.towers[ti].ramp_stacks = 0;
+                    }
+                    let ramp = 1.0 + 0.25 * self.towers[ti].ramp_stacks as f32;
+                    let dmg = self.towers[ti].attack_damage * ramp;
+                    self.towers[ti].attack_cd_ticks = 60;
+                    self.apply_damage(None, TargetId::Hero(hi), dmg);
+                    self.events.push(VisualEvent::AttackBeam { from: pos, to: hpos, team, is_tower: true });
+                } else {
+                    self.towers[ti].last_hero_target = None;
+                    self.towers[ti].ramp_stacks = 0;
+                }
+            }
+        }
+
+        // Core defense beams
+        for ci in 0..2 {
+            if !self.cores[ci].alive { continue; }
+            if self.cores[ci].attack_cd_ticks > 0 {
+                self.cores[ci].attack_cd_ticks -= 1;
+                continue;
+            }
+            let team = self.cores[ci].team;
+            let pos = self.cores[ci].pos;
+            let range = self.cores[ci].attack_range;
+            let cands = self.enemy_candidates(team);
+            if let Some(t) = select_best_target(pos, range, &cands) {
+                let dmg = self.cores[ci].attack_damage;
+                self.cores[ci].attack_cd_ticks = 55;
+                self.apply_damage(None, t.id, dmg);
+                self.events.push(VisualEvent::AttackBeam { from: pos, to: t.pos, team, is_tower: true });
+            }
+        }
+    }
+
+    fn update_camps_and_boss(&mut self) {
+        for ci in 0..self.camps.len() {
+            if !self.camps[ci].alive { continue; }
+            if self.camps[ci].attack_cd_ticks > 0 {
+                self.camps[ci].attack_cd_ticks -= 1;
+                continue;
+            }
+            let pos = self.camps[ci].pos;
+            if self.camps[ci].hp < self.camps[ci].max_hp - 1.0 {
+                let mut target = None;
+                for h in &self.heroes {
+                    if h.alive && h.pos.dist(pos) <= 210.0 {
+                        target = Some((h.index, h.pos));
+                        break;
+                    }
+                }
+                if let Some((hi, hpos)) = target {
+                    let dmg = self.camps[ci].attack_damage;
                     self.camps[ci].attack_cd_ticks = 65;
-                    self.apply_damage(None, TargetId::Hero(hi), 42.0);
+                    self.apply_damage(None, TargetId::Hero(hi), dmg);
+                    self.events.push(VisualEvent::AttackBeam { from: pos, to: hpos, team: Team::Red, is_tower: false });
+                } else {
+                    self.camps[ci].hp = (self.camps[ci].hp + 25.0 * DT).min(self.camps[ci].max_hp);
                 }
             }
         }
 
         if self.boss.alive {
-            self.boss.attack_cd_ticks = self.boss.attack_cd_ticks.saturating_sub(1);
-            if self.boss.hp < self.boss.max_hp && self.boss.attack_cd_ticks == 0 {
-                if let Some(hi) = self.nearest_hero(self.boss.pos, 240.0) {
+            if self.boss.attack_cd_ticks > 0 {
+                self.boss.attack_cd_ticks -= 1;
+            } else if self.boss.hp < self.boss.max_hp - 1.0 {
+                let pos = self.boss.pos;
+                let mut hit_any = false;
+                let dmg = match self.boss.stage {
+                    1 => 85.0,
+                    2 => 115.0,
+                    _ => 145.0,
+                };
+                for hi in 0..6 {
+                    if self.heroes[hi].alive && self.heroes[hi].pos.dist(pos) <= 260.0 {
+                        self.apply_damage(None, TargetId::Hero(hi), dmg);
+                        hit_any = true;
+                    }
+                }
+                if hit_any {
                     self.boss.attack_cd_ticks = 75;
-                    self.apply_damage(None, TargetId::Hero(hi), 85.0);
-                }
-            }
-        }
-    }
-
-    fn step_structures(&mut self) {
-        for ti in 0..self.towers.len() {
-            if !self.towers[ti].alive {
-                continue;
-            }
-            self.towers[ti].attack_cd_ticks = self.towers[ti].attack_cd_ticks.saturating_sub(1);
-            if self.towers[ti].attack_cd_ticks == 0 {
-                let team = self.towers[ti].team;
-                let pos = self.towers[ti].pos;
-                let range = self.towers[ti].attack_range;
-                let candidates = self.enemy_candidates(team);
-                if let Some(t) = select_best_target(pos, range, &candidates) {
-                    self.towers[ti].attack_cd_ticks = 60;
-                    self.events.push(VisualEvent::AttackBeam {
-                        from: pos,
-                        to: t.pos,
-                        team,
-                        is_tower: true,
-                    });
-                    self.apply_damage(None, t.id, 135.0);
-                }
-            }
-        }
-
-        for ci in 0..2 {
-            if !self.cores[ci].alive {
-                continue;
-            }
-            self.cores[ci].attack_cd_ticks = self.cores[ci].attack_cd_ticks.saturating_sub(1);
-            if self.cores[ci].attack_cd_ticks == 0 {
-                let team = self.cores[ci].team;
-                let pos = self.cores[ci].pos;
-                let range = self.cores[ci].attack_range;
-                let candidates = self.enemy_candidates(team);
-                if let Some(t) = select_best_target(pos, range, &candidates) {
-                    self.cores[ci].attack_cd_ticks = 55;
-                    self.events.push(VisualEvent::AttackBeam {
-                        from: pos,
-                        to: t.pos,
-                        team,
-                        is_tower: true,
-                    });
-                    self.apply_damage(None, t.id, 155.0);
-                }
-            }
-        }
-    }
-
-    fn nearest_hero(&self, pos: Vec2, range: f32) -> Option<usize> {
-        let mut best: Option<(usize, f32)> = None;
-        for h in &self.heroes {
-            if !h.alive {
-                continue;
-            }
-            let d2 = pos.dist_sq(h.pos);
-            if d2 <= range * range {
-                if best.map_or(true, |(_, bd)| d2 < bd) {
-                    best = Some((h.index, d2));
-                }
-            }
-        }
-        best.map(|(i, _)| i)
-    }
-
-    fn deal_aoe_circle(
-        &mut self,
-        owner_hero: usize,
-        team: Team,
-        origin: Vec2,
-        radius: f32,
-        damage: f32,
-        slow_ticks: u16,
-        slow_factor: f32,
-        root_ticks: u16,
-        push_away: f32,
-    ) {
-        let candidates = self.enemy_candidates(team);
-        for c in candidates {
-            let r = radius + c.radius;
-            if origin.dist_sq(c.pos) <= r * r {
-                self.apply_damage(Some(owner_hero), c.id, damage);
-                if slow_ticks > 0 {
-                    self.apply_slow(c.id, slow_ticks, slow_factor);
-                }
-                if root_ticks > 0 {
-                    self.apply_root(c.id, root_ticks);
-                }
-                if push_away > 0.0 {
-                    if let TargetId::Hero(hi) = c.id {
-                        let away = c.pos.sub(origin).normalize_or(Vec2::new(1.0, 0.0));
-                        let (np, _) = self.map.resolve_position(
-                            self.heroes[hi].pos.add(away.scale(push_away)),
-                            self.heroes[hi].radius,
-                        );
-                        self.heroes[hi].pos = np;
-                    }
-                }
-            }
-        }
-    }
-
-    fn apply_slow(&mut self, target: TargetId, ticks: u16, factor: f32) {
-        match target {
-            TargetId::Hero(i) => {
-                self.heroes[i].slow_ticks = self.heroes[i].slow_ticks.max(ticks);
-                self.heroes[i].slow_factor = self.heroes[i].slow_factor.min(factor);
-            }
-            TargetId::Minion(i) if i < self.minions.len() => {
-                self.minions[i].slow_ticks = self.minions[i].slow_ticks.max(ticks);
-            }
-            _ => {}
-        }
-    }
-
-    fn apply_root(&mut self, target: TargetId, ticks: u16) {
-        match target {
-            TargetId::Hero(i) => {
-                self.heroes[i].root_ticks = self.heroes[i].root_ticks.max(ticks);
-            }
-            TargetId::Minion(i) if i < self.minions.len() => {
-                self.minions[i].root_ticks = self.minions[i].root_ticks.max(ticks);
-            }
-            _ => {}
-        }
-    }
-
-    pub fn apply_damage(&mut self, attacker: Option<usize>, target: TargetId, raw_damage: f32) {
-        if raw_damage <= 0.0 {
-            return;
-        }
-        match target {
-            TargetId::Hero(i) => {
-                if !self.heroes[i].alive {
-                    return;
-                }
-                let mut dmg = raw_damage;
-                let mut shield_broke = false;
-                if self.heroes[i].shield > 0.0 {
-                    let absorbed = self.heroes[i].shield.min(dmg);
-                    self.heroes[i].shield -= absorbed;
-                    dmg -= absorbed;
-                    if self.heroes[i].shield <= 0.0 {
-                        self.heroes[i].shield = 0.0;
-                        self.heroes[i].shield_ticks = 0;
-                        shield_broke = true;
-                    }
-                }
-                self.heroes[i].hp -= dmg;
-                self.heroes[i].hit_flash_ticks = 6;
-                self.events.push(VisualEvent::Damage {
-                    pos: self.heroes[i].pos,
-                    amount: raw_damage,
-                    is_hero: true,
-                    absorbed: dmg <= 0.1,
-                });
-                if shield_broke && self.heroes[i].shield_break_explode {
-                    self.heroes[i].shield_break_explode = false;
-                    let pos = self.heroes[i].pos;
-                    let team = self.heroes[i].team;
-                    self.deal_aoe_circle(i, team, pos, 175.0, 135.0, 0, 1.0, 0, 95.0);
-                }
-                if self.heroes[i].hp <= 0.0 {
-                    self.heroes[i].hp = 0.0;
-                    self.heroes[i].alive = false;
-                    self.heroes[i].deaths += 1;
-                    self.heroes[i].respawn_ticks = 300 + self.heroes[i].level as u16 * 60;
-                    if let Some(ai) = attacker {
-                        self.heroes[ai].kills += 1;
-                        let killer_team = self.heroes[ai].team;
-                        let victim_id = self.heroes[i].id;
-                        self.events.push(VisualEvent::Banner {
-                            kind: BannerKind::HeroSlain(victim_id),
-                            team: killer_team,
-                        });
-                        for h in &mut self.heroes {
-                            if h.team == killer_team {
-                                h.add_xp(140.0);
-                            }
-                        }
-                    }
-                }
-            }
-            TargetId::Minion(i) => {
-                if i < self.minions.len() && self.minions[i].alive {
-                    self.minions[i].hp -= raw_damage;
-                    self.events.push(VisualEvent::Damage {
-                        pos: self.minions[i].pos,
-                        amount: raw_damage,
-                        is_hero: false,
-                        absorbed: false,
-                    });
-                    if self.minions[i].hp <= 0.0 {
-                        self.minions[i].alive = false;
-                        if let Some(ai) = attacker {
-                            self.heroes[ai].add_xp(45.0);
-                        }
-                    }
-                }
-            }
-            TargetId::Camp(i) => {
-                if i < self.camps.len() && self.camps[i].alive {
-                    self.camps[i].hp -= raw_damage;
-                    self.events.push(VisualEvent::Damage {
-                        pos: self.camps[i].pos,
-                        amount: raw_damage,
-                        is_hero: false,
-                        absorbed: false,
-                    });
-                    if self.camps[i].hp <= 0.0 {
-                        self.camps[i].alive = false;
-                        self.camps[i].respawn_ticks = 55 * TICK_RATE as u16;
-                        if let Some(ai) = attacker {
-                            self.heroes[ai].add_xp(135.0);
-                        }
-                    }
-                }
-            }
-            TargetId::Boss => {
-                if self.boss.alive {
-                    self.boss.hp -= raw_damage;
-                    self.events.push(VisualEvent::Damage {
-                        pos: self.boss.pos,
-                        amount: raw_damage,
-                        is_hero: true,
-                        absorbed: false,
-                    });
-                    if self.boss.hp <= 0.0 {
-                        self.boss.alive = false;
-                        self.boss.hp = 0.0;
-                        // Central Boss grants +1 skill point to every hero on the killing team!
-                        if let Some(ai) = attacker {
-                            let killer_team = self.heroes[ai].team;
-                            self.events.push(VisualEvent::Banner {
-                                kind: BannerKind::BossSlain,
-                                team: killer_team,
-                            });
-                            for h in &mut self.heroes {
-                                if h.team == killer_team {
-                                    h.grant_skill_point();
-                                    h.add_xp(160.0);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            TargetId::Tower(i) => {
-                if i < self.towers.len() && self.towers[i].alive {
-                    self.towers[i].hp -= raw_damage;
-                    self.events.push(VisualEvent::Damage {
-                        pos: self.towers[i].pos,
-                        amount: raw_damage,
-                        is_hero: false,
-                        absorbed: false,
-                    });
-                    if self.towers[i].hp <= 0.0 {
-                        self.towers[i].hp = 0.0;
-                        self.towers[i].alive = false;
-                        let killer_team = self.towers[i].team.enemy();
-                        self.events.push(VisualEvent::Banner {
-                            kind: BannerKind::TowerDestroyed,
-                            team: killer_team,
-                        });
-                        if let Some(ai) = attacker {
-                            let killer_team = self.heroes[ai].team;
-                            for h in &mut self.heroes {
-                                if h.team == killer_team {
-                                    h.add_xp(180.0);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            TargetId::Core(i) => {
-                let team = self.cores[i].team;
-                if self.cores[i].alive && self.is_core_vulnerable(team) {
-                    self.cores[i].hp -= raw_damage;
-                    if self.cores[i].hp <= 0.0 {
-                        self.cores[i].hp = 0.0;
-                        self.cores[i].alive = false;
-                    }
-                }
-            }
-        }
-    }
-
-    fn check_outcome(&mut self) {
-        if !self.cores[Team::Blue.index()].alive {
-            self.outcome = MatchOutcome::Winner(Team::Red);
-            return;
-        }
-        if !self.cores[Team::Red.index()].alive {
-            self.outcome = MatchOutcome::Winner(Team::Blue);
-            return;
-        }
-        if self.tick >= MATCH_DURATION_TICKS {
-            let blue_core = self.cores[Team::Blue.index()].hp;
-            let red_core = self.cores[Team::Red.index()].hp;
-            if (blue_core - red_core).abs() > 1e-2 {
-                self.outcome = if blue_core > red_core {
-                    MatchOutcome::Winner(Team::Blue)
+                    self.events.push(VisualEvent::Explosion { pos, radius: 220.0, team: Team::Red });
                 } else {
-                    MatchOutcome::Winner(Team::Red)
-                };
-                return;
-            }
-            let blue_towers: f32 = self.towers.iter().filter(|t| t.team == Team::Blue).map(|t| t.hp).sum();
-            let red_towers: f32 = self.towers.iter().filter(|t| t.team == Team::Red).map(|t| t.hp).sum();
-            if (blue_towers - red_towers).abs() > 1e-2 {
-                self.outcome = if blue_towers > red_towers {
-                    MatchOutcome::Winner(Team::Blue)
-                } else {
-                    MatchOutcome::Winner(Team::Red)
-                };
-            } else {
-                self.outcome = MatchOutcome::Draw;
+                    self.boss.hp = (self.boss.hp + 45.0 * DT).min(self.boss.max_hp);
+                }
             }
         }
     }

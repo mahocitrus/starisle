@@ -2,7 +2,7 @@ use std::ffi::CString;
 
 use raylib::ffi;
 use raylib::prelude::*;
-use xianting_sim::hero::HeroId;
+use xianting_sim::hero::{hero_spec, HeroId};
 use xianting_sim::map::Team;
 use xianting_sim::world::BannerKind;
 
@@ -114,35 +114,38 @@ fn collect_all_codepoints() -> Vec<i32> {
 }
 
 pub fn hero_name(id: HeroId, lang: Lang) -> &'static str {
-    match (id, lang) {
-        (HeroId::Pan, Lang::Zh) => "磐",
-        (HeroId::Jing, Lang::Zh) => "镜",
-        (HeroId::Cen, Lang::Zh) => "岑",
-        (HeroId::Pan, Lang::En) => "PAN",
-        (HeroId::Jing, Lang::En) => "JING",
-        (HeroId::Cen, Lang::En) => "CEN",
+    let spec = hero_spec(id);
+    match lang {
+        Lang::Zh => spec.name_zh,
+        Lang::En => spec.name_en,
     }
 }
 
-pub fn hero_full_name(id: HeroId, lang: Lang) -> &'static str {
-    match (id, lang) {
-        (HeroId::Pan, Lang::Zh) => "磐 · 鼓卫",
-        (HeroId::Jing, Lang::Zh) => "镜 · 回响",
-        (HeroId::Cen, Lang::Zh) => "岑 · 弦弓",
-        (HeroId::Pan, Lang::En) => "PAN",
-        (HeroId::Jing, Lang::En) => "JING",
-        (HeroId::Cen, Lang::En) => "CEN",
+pub fn hero_full_name(id: HeroId, lang: Lang) -> String {
+    let spec = hero_spec(id);
+    match lang {
+        Lang::Zh => format!("{}·{}", spec.name_zh, spec.title_zh),
+        Lang::En => format!("{} ({})", spec.name_en, spec.title_en),
     }
 }
 
-pub fn hero_role_and_skills(id: HeroId, lang: Lang) -> (&'static str, &'static str) {
-    match (id, lang) {
-        (HeroId::Pan, Lang::Zh) => ("坦克", "震鼓 / 护律 / 破阵"),
-        (HeroId::Jing, Lang::Zh) => ("刺客", "折光 / 镜影 / 穿镜"),
-        (HeroId::Cen, Lang::Zh) => ("射手", "弦矢 / 绊弦 / 贯弦"),
-        (HeroId::Pan, Lang::En) => ("TANK", "Drum / Ward / Rush"),
-        (HeroId::Jing, Lang::En) => ("ASSASSIN", "Slash / Mirror / Dash"),
-        (HeroId::Cen, Lang::En) => ("MARKSMAN", "Volley / Trap / Snipe"),
+pub fn hero_role_and_skills(id: HeroId, lang: Lang) -> (String, String) {
+    let spec = hero_spec(id);
+    match lang {
+        Lang::Zh => (
+            spec.role_zh.to_string(),
+            format!(
+                "{} / {} / {}",
+                spec.skills[0].name_zh, spec.skills[1].name_zh, spec.skills[2].name_zh
+            ),
+        ),
+        Lang::En => (
+            spec.role_en.to_string(),
+            format!(
+                "{} / {} / {}",
+                spec.skills[0].name_en, spec.skills[1].name_en, spec.skills[2].name_en
+            ),
+        ),
     }
 }
 
@@ -168,21 +171,33 @@ pub fn banner_message(kind: BannerKind, team: Team, lang: Lang) -> String {
                 "BLUE TOWER DESTROYED!".to_string()
             }
         }
-        (BannerKind::BossSpawned, Lang::Zh) => "中央首领降临！".to_string(),
-        (BannerKind::BossSpawned, Lang::En) => "CENTRAL BOSS SPAWNED!".to_string(),
-        (BannerKind::BossSlain, Lang::Zh) => {
-            if team == Team::Blue {
-                "蓝方击杀首领！（全队 +1 技能点）".to_string()
-            } else {
-                "红方击杀首领！（全队 +1 技能点）".to_string()
-            }
+        (BannerKind::BossSpawned(stage), Lang::Zh) => match stage {
+            1 => "初鸣首领降临中央！".to_string(),
+            2 => "共鸣首领降临中央！".to_string(),
+            _ => "终章首领降临中央！".to_string(),
+        },
+        (BannerKind::BossSpawned(stage), Lang::En) => match stage {
+            1 => "FIRST BOSS SPAWNED!".to_string(),
+            2 => "RESONANCE BOSS SPAWNED!".to_string(),
+            _ => "FINALE BOSS SPAWNED!".to_string(),
+        },
+        (BannerKind::BossSlain(stage), Lang::Zh) => {
+            let side = if team == Team::Blue { "蓝方" } else { "红方" };
+            let buff = match stage {
+                1 => "破门律",
+                2 => "强推律 + 攻城巨兵",
+                _ => "终结律 + 强化攻城兵",
+            };
+            format!("{}击杀首领！（全队经验 + {}）", side, buff)
         }
-        (BannerKind::BossSlain, Lang::En) => {
-            if team == Team::Blue {
-                "BLUE SLAIN BOSS! (+1 SP ALL)".to_string()
-            } else {
-                "RED SLAIN BOSS! (+1 SP ALL)".to_string()
-            }
+        (BannerKind::BossSlain(stage), Lang::En) => {
+            let side = if team == Team::Blue { "BLUE" } else { "RED" };
+            let buff = match stage {
+                1 => "SIEGE I",
+                2 => "SIEGE II + CATAPULTS",
+                _ => "FINALE BUFF + MEGA SIEGE",
+            };
+            format!("{} SLAIN BOSS! (TEAM XP + {})", side, buff)
         }
     }
 }

@@ -397,8 +397,8 @@ impl GameState {
                                 Color::new(255, 112, 112, 255)
                             }
                         }
-                        BannerKind::TowerDestroyed | BannerKind::BossSlain => Color::GOLD,
-                        BannerKind::BossSpawned => Color::new(236, 138, 255, 255),
+                        BannerKind::TowerDestroyed | BannerKind::BossSlain(_) => Color::GOLD,
+                        BannerKind::BossSpawned(_) => Color::new(236, 138, 255, 255),
                     };
                     self.vfx.banner_text = banner_message(kind, team, self.lang);
                     self.vfx.banner_color = col;

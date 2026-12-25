@@ -1,9 +1,9 @@
 use raylib::prelude::*;
-use xianting_sim::hero::{effective_skill_range, hero_spec, HeroId};
+use xianting_sim::hero::{effective_skill_range, HeroId};
 use xianting_sim::map::Team;
 use xianting_sim::math::Vec2;
 use xianting_sim::targeting::TargetId;
-use xianting_sim::world::{HeroEntity, SimWorld, TelegraphShape, ZoneKind};
+use xianting_sim::world::{HeroEntity, SimWorld, SummonKind, TelegraphShape, TowerKind, ZoneKind, OUTER_TOWER_SHIELD_END_TICK};
 
 use crate::i18n::{Lang, UiFont};
 
@@ -96,6 +96,7 @@ fn target_position(world: &SimWorld, target: TargetId) -> Option<Vec2> {
         TargetId::Boss => world.boss.alive.then_some(world.boss.pos),
         TargetId::Tower(i) => world.towers.get(i).filter(|t| t.alive).map(|t| t.pos),
         TargetId::Core(i) => world.cores.get(i).filter(|c| c.alive).map(|c| c.pos),
+        TargetId::Summon(i) => world.summons.get(i).filter(|s| s.alive).map(|s| s.pos),
     }
 }
 
@@ -121,23 +122,62 @@ pub fn draw_world_entities<T: RaylibDraw>(
             continue;
         }
         let col = match z.kind {
-            ZoneKind::EnemySlow => Color::new(165, 108, 245, 78),
-            ZoneKind::AllyShieldAura => Color::new(72, 232, 186, 82),
-            ZoneKind::RootTrap { arm_ticks, .. } => {
-                if arm_ticks > 0 {
-                    Color::new(245, 206, 92, 72)
-                } else {
-                    Color::new(248, 92, 92, 110)
-                }
-            }
+            ZoneKind::Slow => Color::new(165, 108, 245, 78),
+            ZoneKind::Damage => Color::new(245, 96, 72, 82),
+            ZoneKind::Shield => Color::new(72, 232, 186, 82),
+            ZoneKind::Windwall => Color::new(124, 242, 214, 72),
+            ZoneKind::Blizzard => Color::new(112, 204, 255, 86),
+            ZoneKind::InkPool => Color::new(42, 48, 72, 130),
+            ZoneKind::Magma => Color::new(255, 116, 48, 96),
+            ZoneKind::OilSlick => Color::new(56, 52, 48, 125),
         };
         m.draw_circle(z.pos.x as i32, z.pos.y as i32, z.radius, col);
         m.draw_circle_lines(z.pos.x as i32, z.pos.y as i32, z.radius, Color::new(col.r, col.g, col.b, 225));
     }
 
+    // 1b. Traps
+    for tr in &world.traps {
+        if !in_view(tr.pos, tr.radius, min_x, max_x, min_y, max_y) {
+            continue;
+        }
+        let col = if tr.arm_ticks > 0 {
+            Color::new(245, 206, 92, 78)
+        } else {
+            Color::new(248, 92, 92, 118)
+        };
+        m.draw_circle(tr.pos.x as i32, tr.pos.y as i32, tr.radius, col);
+        m.draw_circle_lines(tr.pos.x as i32, tr.pos.y as i32, tr.radius, Color::new(col.r, col.g, col.b, 235));
+    }
+
+    // 1c. Temporary Walls (Mo Inkwall / Jin Forge Wall)
+    for tw in &world.temp_walls {
+        let r = tw.rect;
+        if !in_view(tw.center, r.w.max(r.h), min_x, max_x, min_y, max_y) {
+            continue;
+        }
+        let fill = if tw.ally_gate {
+            Color::new(62, 188, 236, 170)
+        } else if tw.corrosive {
+            Color::new(112, 52, 152, 210)
+        } else {
+            Color::new(46, 52, 68, 225)
+        };
+        m.draw_rectangle(r.x as i32, r.y as i32, r.w as i32, r.h as i32, fill);
+        m.draw_rectangle_lines(r.x as i32, r.y as i32, r.w as i32, r.h as i32, Color::new(220, 234, 255, 220));
+    }
+
+    // 1d. Tethers (Xiao S3)
+    for te in &world.tethers {
+        if world.heroes[te.owner].alive && world.heroes[te.target_hero].alive {
+            let a = world.heroes[te.owner].pos;
+            let b = world.heroes[te.target_hero].pos;
+            m.draw_line_ex(Vector2::new(a.x, a.y), Vector2::new(b.x, b.y), 4.0, Color::new(212, 86, 255, 220));
+        }
+    }
+
     // 2. Telegraphs (always clearly visible for D-pad dodging!)
     for tg in &world.telegraphs {
-        let progress = 1.0 - (tg.remaining_ticks as f32 / tg.total_ticks.max(1) as f32);
+        let progress = 1.0 - (tg.delay_ticks as f32 / tg.total_delay_ticks.max(1) as f32);
         let fill = if tg.team == Team::Blue {
             Color::new(66, 206, 255, (58.0 + progress * 92.0) as u8)
         } else {
@@ -185,14 +225,13 @@ pub fn draw_world_entities<T: RaylibDraw>(
     // 3. 4-color range preview rings (when holding A/J)
     let ph = &world.heroes[player_hero_idx];
     if ph.alive && ph.show_all_ranges {
-        let spec = hero_spec(ph.id);
         let s1_r = effective_skill_range(ph.id, 0, &ph.upgrades[0]);
         let s2_r = effective_skill_range(ph.id, 1, &ph.upgrades[1]);
         let s3_r = effective_skill_range(ph.id, 2, &ph.upgrades[2]);
-        m.draw_circle_lines(ph.pos.x as i32, ph.pos.y as i32, spec.attack_range, COLOR_RANGE_ATTACK);
-        m.draw_circle_lines(ph.pos.x as i32, ph.pos.y as i32, s1_r, COLOR_RANGE_S1);
-        m.draw_circle_lines(ph.pos.x as i32, ph.pos.y as i32, s2_r, COLOR_RANGE_S2);
-        m.draw_circle_lines(ph.pos.x as i32, ph.pos.y as i32, s3_r, COLOR_RANGE_S3);
+        m.draw_circle_lines(ph.pos.x as i32, ph.pos.y as i32, ph.attack_range, COLOR_RANGE_ATTACK);
+        if ph.upgrades[0].is_unlocked() { m.draw_circle_lines(ph.pos.x as i32, ph.pos.y as i32, s1_r, COLOR_RANGE_S1); }
+        if ph.upgrades[1].is_unlocked() { m.draw_circle_lines(ph.pos.x as i32, ph.pos.y as i32, s2_r, COLOR_RANGE_S2); }
+        if ph.upgrades[2].is_unlocked() { m.draw_circle_lines(ph.pos.x as i32, ph.pos.y as i32, s3_r, COLOR_RANGE_S3); }
     }
 
     // 4. Gate Towers (crenellated 2.5D watchtowers with glowing top orb)
@@ -228,7 +267,35 @@ pub fn draw_world_entities<T: RaylibDraw>(
         m.draw_circle(t.pos.x as i32, (t.pos.y - 46.0 + bob) as i32, 8.5, team_col);
         m.draw_circle((t.pos.x - 2.0) as i32, (t.pos.y - 48.0 + bob) as i32, 3.5, orb_col);
 
+        if t.kind == TowerKind::Outer && world.tick < OUTER_TOWER_SHIELD_END_TICK {
+            m.draw_circle_lines(t.pos.x as i32, t.pos.y as i32, t.radius + 10.0, Color::new(255, 226, 118, 210));
+        }
         draw_hp_bar(m, t.pos.x, t.pos.y - 66.0, 68.0, t.hp / t.max_hp, 0.0, team_col, None);
+    }
+
+    // 4b. Summons (Kui Turrets & BombBots)
+    for sm in &world.summons {
+        if !sm.alive || !in_view(sm.pos, sm.radius + 20.0, min_x, max_x, min_y, max_y) {
+            continue;
+        }
+        let col = if sm.team == Team::Blue {
+            Color::new(72, 198, 255, 255)
+        } else {
+            Color::new(255, 108, 92, 255)
+        };
+        match sm.kind {
+            SummonKind::Turret => {
+                m.draw_circle(sm.pos.x as i32, sm.pos.y as i32, sm.radius + 2.0, ink);
+                m.draw_circle(sm.pos.x as i32, sm.pos.y as i32, sm.radius - 1.0, Color::new(160, 174, 192, 255));
+                m.draw_circle(sm.pos.x as i32, sm.pos.y as i32, 8.0, col);
+            }
+            SummonKind::BombBot | SummonKind::MiniBot => {
+                m.draw_circle(sm.pos.x as i32, sm.pos.y as i32, sm.radius + 2.0, ink);
+                m.draw_circle(sm.pos.x as i32, sm.pos.y as i32, sm.radius - 1.0, Color::ORANGE);
+                m.draw_circle(sm.pos.x as i32, sm.pos.y as i32, 4.5, col);
+            }
+        }
+        draw_hp_bar(m, sm.pos.x, sm.pos.y - sm.radius - 12.0, 34.0, sm.hp / sm.max_hp, 0.0, col, None);
     }
 
     // 5. Team Cores (grand sanctuary crystal monuments)
@@ -485,6 +552,63 @@ fn draw_hero_character<T: RaylibDraw>(
             let tip = Vec2::new(h.pos.x + f.x * 26.0, y + f.y * 22.0);
             m.draw_line_ex(Vector2::new(h.pos.x, y), Vector2::new(tip.x, tip.y), 2.5, Color::WHITE);
         }
+        HeroId::Jin => {
+            m.draw_circle(h.pos.x as i32, y as i32, h.radius + 2.0, ink);
+            m.draw_circle(h.pos.x as i32, y as i32, h.radius - 0.5, primary);
+            m.draw_circle(h.pos.x as i32, (y - 5.0) as i32, 11.0, ink);
+            m.draw_circle(h.pos.x as i32, (y - 5.0) as i32, 8.5, Color::new(255, 136, 62, 255));
+            let hm = Vec2::new(h.pos.x + f.x * 19.0, y + f.y * 14.0);
+            m.draw_rectangle((hm.x - 9.0) as i32, (hm.y - 7.0) as i32, 18, 14, ink);
+            m.draw_rectangle((hm.x - 7.0) as i32, (hm.y - 5.0) as i32, 14, 10, Color::new(255, 168, 72, 255));
+        }
+        HeroId::Lan => {
+            m.draw_circle(h.pos.x as i32, y as i32, h.radius + 2.0, ink);
+            m.draw_circle(h.pos.x as i32, y as i32, h.radius - 0.5, primary);
+            m.draw_circle(h.pos.x as i32, (y - 5.0) as i32, 10.0, ink);
+            m.draw_circle(h.pos.x as i32, (y - 5.0) as i32, 8.0, Color::new(148, 255, 224, 255));
+            let fl_a = Vec2::new(h.pos.x + f.x * 12.0 - perp.x * 12.0, y + f.y * 10.0 - perp.y * 12.0);
+            let fl_b = Vec2::new(h.pos.x + f.x * 12.0 + perp.x * 12.0, y + f.y * 10.0 + perp.y * 12.0);
+            m.draw_line_ex(Vector2::new(fl_a.x, fl_a.y), Vector2::new(fl_b.x, fl_b.y), 4.0, Color::new(112, 248, 198, 255));
+        }
+        HeroId::Mo => {
+            m.draw_circle(h.pos.x as i32, y as i32, h.radius + 2.0, ink);
+            m.draw_circle(h.pos.x as i32, y as i32, h.radius - 0.5, primary);
+            m.draw_circle(h.pos.x as i32, (y - 5.0) as i32, 10.0, ink);
+            m.draw_circle(h.pos.x as i32, (y - 5.0) as i32, 8.0, Color::new(236, 232, 220, 255));
+            let br = Vec2::new(h.pos.x + f.x * 22.0, y + f.y * 18.0);
+            m.draw_line_ex(Vector2::new(h.pos.x, y), Vector2::new(br.x, br.y), 4.0, Color::new(42, 46, 58, 255));
+            m.draw_circle(br.x as i32, br.y as i32, 6.0, Color::new(28, 32, 44, 255));
+        }
+        HeroId::Xiao => {
+            m.draw_circle(h.pos.x as i32, y as i32, h.radius + 2.0, ink);
+            m.draw_circle(h.pos.x as i32, y as i32, h.radius - 0.5, primary);
+            m.draw_circle(h.pos.x as i32, (y - 5.0) as i32, 10.5, ink);
+            m.draw_circle(h.pos.x as i32, (y - 5.0) as i32, 8.5, Color::new(212, 132, 255, 255));
+            let hk = Vec2::new(h.pos.x + f.x * 18.0, y + f.y * 15.0);
+            m.draw_circle_lines(hk.x as i32, hk.y as i32, 8.0, Color::LIGHTGRAY);
+        }
+        HeroId::Li => {
+            m.draw_circle(h.pos.x as i32, y as i32, h.radius + 2.0, ink);
+            m.draw_circle(h.pos.x as i32, y as i32, h.radius - 0.5, primary);
+            m.draw_circle(h.pos.x as i32, (y - 5.0) as i32, 10.5, ink);
+            m.draw_circle(h.pos.x as i32, (y - 5.0) as i32, 8.5, Color::new(178, 236, 255, 255));
+            m.draw_circle_lines(h.pos.x as i32, y as i32, h.radius + 4.0, Color::new(150, 230, 255, 200));
+        }
+        HeroId::Shuo => {
+            m.draw_circle(h.pos.x as i32, y as i32, h.radius + 2.0, ink);
+            m.draw_circle(h.pos.x as i32, y as i32, h.radius - 0.5, primary);
+            m.draw_circle(h.pos.x as i32, (y - 5.0) as i32, 10.5, ink);
+            m.draw_circle(h.pos.x as i32, (y - 5.0) as i32, 8.5, accent);
+            let tip = Vec2::new(h.pos.x + f.x * 32.0, y + f.y * 26.0);
+            m.draw_line_ex(Vector2::new(h.pos.x - f.x * 8.0, y - f.y * 6.0), Vector2::new(tip.x, tip.y), 4.0, ink);
+            m.draw_line_ex(Vector2::new(h.pos.x - f.x * 8.0, y - f.y * 6.0), Vector2::new(tip.x, tip.y), 2.5, Color::GOLD);
+        }
+        HeroId::Kui => {
+            m.draw_circle(h.pos.x as i32, y as i32, h.radius + 2.0, ink);
+            m.draw_circle(h.pos.x as i32, y as i32, h.radius - 0.5, primary);
+            m.draw_rectangle((h.pos.x - 9.0) as i32, (y - 11.0) as i32, 18, 12, ink);
+            m.draw_rectangle((h.pos.x - 7.0) as i32, (y - 9.0) as i32, 14, 8, Color::new(255, 204, 84, 255));
+        }
     }
 
     if h.shield > 0.0 {
@@ -622,6 +746,47 @@ pub fn draw_hero_portrait<T: RaylibDraw>(
                 2.2 * scale,
                 Color::WHITE,
             );
+        }
+        HeroId::Jin => {
+            m.draw_circle(cx as i32, y as i32, r + 2.0 * scale, ink);
+            m.draw_circle(cx as i32, y as i32, r, primary);
+            m.draw_circle(cx as i32, (y - 5.0 * scale) as i32, 10.0 * scale, Color::new(255, 136, 62, 255));
+            m.draw_rectangle((cx + 8.0 * scale) as i32, (y - 8.0 * scale) as i32, (16.0 * scale) as i32, (12.0 * scale) as i32, accent);
+        }
+        HeroId::Lan => {
+            m.draw_circle(cx as i32, y as i32, r + 2.0 * scale, ink);
+            m.draw_circle(cx as i32, y as i32, r, primary);
+            m.draw_circle(cx as i32, (y - 5.0 * scale) as i32, 9.5 * scale, Color::new(148, 255, 224, 255));
+            m.draw_line_ex(Vector2::new(cx - 14.0 * scale, y + 8.0 * scale), Vector2::new(cx + 16.0 * scale, y + 2.0 * scale), 3.0 * scale, accent);
+        }
+        HeroId::Mo => {
+            m.draw_circle(cx as i32, y as i32, r + 2.0 * scale, ink);
+            m.draw_circle(cx as i32, y as i32, r, primary);
+            m.draw_circle(cx as i32, (y - 5.0 * scale) as i32, 9.5 * scale, Color::new(238, 234, 224, 255));
+            m.draw_line_ex(Vector2::new(cx - 8.0 * scale, y + 10.0 * scale), Vector2::new(cx + 16.0 * scale, y - 10.0 * scale), 3.5 * scale, ink);
+        }
+        HeroId::Xiao => {
+            m.draw_circle(cx as i32, y as i32, r + 2.0 * scale, ink);
+            m.draw_circle(cx as i32, y as i32, r, primary);
+            m.draw_circle(cx as i32, (y - 5.0 * scale) as i32, 10.0 * scale, Color::new(212, 132, 255, 255));
+            m.draw_circle_lines((cx + 14.0 * scale) as i32, y as i32, 7.5 * scale, Color::LIGHTGRAY);
+        }
+        HeroId::Li => {
+            m.draw_circle(cx as i32, y as i32, r + 2.0 * scale, ink);
+            m.draw_circle(cx as i32, y as i32, r, primary);
+            m.draw_circle(cx as i32, (y - 5.0 * scale) as i32, 10.0 * scale, Color::new(178, 236, 255, 255));
+            m.draw_circle_lines(cx as i32, y as i32, r + 5.0 * scale, Color::new(168, 238, 255, 220));
+        }
+        HeroId::Shuo => {
+            m.draw_circle(cx as i32, y as i32, r + 2.0 * scale, ink);
+            m.draw_circle(cx as i32, y as i32, r, primary);
+            m.draw_circle(cx as i32, (y - 5.0 * scale) as i32, 10.0 * scale, accent);
+            m.draw_line_ex(Vector2::new(cx - 12.0 * scale, y + 8.0 * scale), Vector2::new(cx + 22.0 * scale, y - 10.0 * scale), 3.2 * scale, Color::GOLD);
+        }
+        HeroId::Kui => {
+            m.draw_circle(cx as i32, y as i32, r + 2.0 * scale, ink);
+            m.draw_circle(cx as i32, y as i32, r, primary);
+            m.draw_rectangle((cx - 9.0 * scale) as i32, (y - 10.0 * scale) as i32, (18.0 * scale) as i32, (11.0 * scale) as i32, Color::new(255, 204, 84, 255));
         }
     }
 }

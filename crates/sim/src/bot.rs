@@ -3,13 +3,9 @@ use crate::input::{HeroCommand, UpgradeChoice};
 use crate::map::{Lane, MapLayout, Team};
 use crate::math::Vec2;
 use crate::targeting::select_best_target;
-use crate::world::{SimWorld, TelegraphShape};
+use crate::world::{SimWorld, TelegraphShape, TowerKind};
 
-/// Tactical Bot AI built around Xianting's core loop:
-/// 1. Actively dodges enemy telegraphs & incoming projectiles.
-/// 2. Positions according to max_hp (high-HP tank steps forward to draw aggro; lower-HP kites).
-/// 3. Plays macro objectives (fountain recall when low, 5:00/10:00 Boss contest, lane siege)
-///    with clean waypoint routing around the inner sanctuary cliffs and jungle dividers.
+/// v2 Tactical Bot AI for 4200x2520 twin-tower arena, 6 jungle camps, and 10 heroes.
 pub fn decide_bot_command(world: &SimWorld, hero_index: usize) -> HeroCommand {
     let h = &world.heroes[hero_index];
     if !h.alive || world.tick < 120 {
@@ -19,57 +15,74 @@ pub fn decide_bot_command(world: &SimWorld, hero_index: usize) -> HeroCommand {
     let mut cmd = HeroCommand::default();
     let spec = hero_spec(h.id);
 
-    // 1. Spend skill points cleanly (prioritize reaching Tier-3 transformations!).
+    // 1. Spend skill points: unlock all 3 skills or rush a Tier-3 depending on hero index.
     if h.skill_points > 0 {
-        let priority = [0usize, 2, 1];
-        for slot in priority {
-            if h.upgrades[slot].tier < 3 {
-                let choice = if (hero_index + h.upgrades[slot].tier as usize) % 2 == 0 {
-                    UpgradeChoice::Left
-                } else {
-                    UpgradeChoice::Right
-                };
-                cmd.upgrade_skill = Some((slot, choice));
+        let priority = if hero_index % 2 == 0 {
+            [0usize, 1, 2]
+        } else {
+            [0usize, 2, 1]
+        };
+        // First unlock S1 (Lv.0 -> Lv.1), then either unlock remaining or push to Lv.3
+        let mut chosen_slot = None;
+        for &slot in &priority {
+            if h.upgrades[slot].tier == 0 {
+                chosen_slot = Some(slot);
                 break;
             }
         }
+        if chosen_slot.is_none() {
+            for &slot in &priority {
+                if h.upgrades[slot].tier < 3 {
+                    chosen_slot = Some(slot);
+                    break;
+                }
+            }
+        }
+        if let Some(slot) = chosen_slot {
+            let choice = if (hero_index + slot + h.upgrades[slot].tier as usize) % 2 == 0 {
+                UpgradeChoice::Left
+            } else {
+                UpgradeChoice::Right
+            };
+            cmd.upgrade_skill = Some((slot, choice));
+        }
     }
 
-    // 2. Telegraph & projectile dodge vector (highest micro priority).
+    // 2. Telegraph & projectile dodge vector.
     let dodge = compute_dodge_vector(world, hero_index);
 
-    // 3. Macro goal selection (1-1-1 role split: slot 0 Top, slot 1 Jungle/Flex, slot 2 Bottom).
-    let hp_ratio = h.hp / h.max_hp;
+    // 3. Macro goal selection (slot 0 Top, slot 1 Jungle/Flex, slot 2 Bottom).
+    let hp_ratio = h.hp / h.max_hp.max(1.0);
     let fountain = world.map.fountain_pos(h.team);
     let slot = hero_index % 3;
     let assigned_lane = if slot == 0 { Lane::Top } else { Lane::Bottom };
 
     let macro_target = if hp_ratio < 0.28 {
         fountain
-    } else if world.boss.alive && hp_ratio > 0.45 {
+    } else if world.boss.alive && hp_ratio > 0.45 && world.tick > 18000 {
         world.boss.pos
-    } else if slot == 1 && hp_ratio > 0.55 {
-        // Flex jungler clears nearest live camp before rotating to lane.
-        let my_camp = if h.team == Team::Blue { 0 } else { 1 };
-        if world.camps.get(my_camp).map_or(false, |c| c.alive) {
-            world.camps[my_camp].pos
-        } else if world.is_core_vulnerable(h.team.enemy()) {
-            world.map.core_pos(h.team.enemy())
+    } else if slot == 1 && hp_ratio > 0.50 {
+        // Flex jungler clears nearest live allied safe camp or river camp.
+        let best_camp = world
+            .camps
+            .iter()
+            .filter(|c| c.alive && (c.home_team == Some(h.team) || c.home_team.is_none()))
+            .min_by(|a, b| a.pos.dist_sq(h.pos).total_cmp(&b.pos.dist_sq(h.pos)));
+        if let Some(camp) = best_camp {
+            camp.pos
         } else {
-            world.map.gate_tower_pos(h.team.enemy(), Lane::Top)
+            next_lane_objective(world, h.team, Lane::Top)
         }
-    } else if world.is_core_vulnerable(h.team.enemy()) {
-        world.map.core_pos(h.team.enemy())
     } else {
-        world.map.gate_tower_pos(h.team.enemy(), assigned_lane)
+        next_lane_objective(world, h.team, assigned_lane)
     };
 
-    // Route around inner sanctuary cliffs & central dividers cleanly.
     let steer_target = next_nav_waypoint(&world.map, h.pos, macro_target, h.team, assigned_lane);
 
-    // 4. Combat engagement & max-HP role spacing.
+    // 4. Combat engagement & dynamic max-HP/range spacing.
+    let atk_range = h.attack_range;
     let candidates = world.enemy_candidates(h.team);
-    let target = select_best_target(h.pos, spec.attack_range.max(320.0), &candidates);
+    let target = select_best_target(h.pos, atk_range.max(360.0), &candidates);
 
     let mut desired_move = steer_target.sub(h.pos).normalize_or(Vec2::ZERO);
 
@@ -77,21 +90,21 @@ pub fn decide_bot_command(world: &SimWorld, hero_index: usize) -> HeroCommand {
         if let Some(t) = target {
             let dist = h.pos.dist(t.pos);
             let to_target = t.pos.sub(h.pos).normalize_or(Vec2::ZERO);
-            let is_tank = h.max_hp >= 1600.0;
+            let is_tank = h.max_hp >= 1350.0;
+            let is_ranged_now = spec.is_ranged || atk_range >= 180.0;
 
-            if dist <= spec.attack_range + t.radius {
+            if dist <= atk_range + t.radius {
                 cmd.basic_attack = true;
             }
 
-            // Tanks step into enemy front to absorb max-HP targeting; ranged/skirmishers kite.
             if is_tank {
-                if dist > spec.attack_range * 0.85 {
+                if dist > atk_range * 0.85 {
                     desired_move = to_target;
                 } else {
                     desired_move = to_target.perp().scale(0.6);
                 }
-            } else if spec.is_ranged {
-                let ideal = spec.attack_range * 0.82;
+            } else if is_ranged_now {
+                let ideal = atk_range * 0.82;
                 if dist < ideal * 0.72 {
                     desired_move = to_target.scale(-1.0);
                 } else if dist > ideal {
@@ -99,16 +112,16 @@ pub fn decide_bot_command(world: &SimWorld, hero_index: usize) -> HeroCommand {
                 } else {
                     desired_move = to_target.perp().scale(0.75);
                 }
-            } else if dist > spec.attack_range * 0.9 {
+            } else if dist > atk_range * 0.9 {
                 desired_move = to_target;
             }
 
-            // Cast ready skills when in effective range.
-            for slot in [0usize, 1, 2] {
-                if h.skill_charges[slot] > 0 {
-                    let s_range = effective_skill_range(h.id, slot, &h.upgrades[slot]);
+            // Cast unlocked ready skills when in effective range.
+            for s in [0usize, 1, 2] {
+                if h.upgrades[s].is_unlocked() && h.skill_charges[s] > 0 {
+                    let s_range = effective_skill_range(h.id, s, &h.upgrades[s]);
                     if dist <= s_range + t.radius {
-                        cmd.cast_skill = Some(slot);
+                        cmd.cast_skill = Some(s);
                         break;
                     }
                 }
@@ -116,76 +129,106 @@ pub fn decide_bot_command(world: &SimWorld, hero_index: usize) -> HeroCommand {
         }
     }
 
-    // Blend dodge strongly over normal movement so bots actively sidestep telegraphs.
     let raw_dir = if dodge.len_sq() > 1e-4 {
         dodge.scale(1.6).add(desired_move.scale(0.4)).normalize_or(dodge)
     } else {
         desired_move
     };
 
-    cmd.move_dir = avoid_wall_ahead(&world.map, h.pos, raw_dir, h.radius);
+    cmd.move_dir = avoid_wall_ahead(world, h.pos, raw_dir, h.radius, h.team);
     cmd
+}
+
+fn next_lane_objective(world: &SimWorld, my_team: Team, lane: Lane) -> Vec2 {
+    let enemy = my_team.enemy();
+    if let Some(outer) = world
+        .towers
+        .iter()
+        .find(|t| t.team == enemy && t.lane == lane && t.kind == TowerKind::Outer && t.alive)
+    {
+        return outer.pos;
+    }
+    if let Some(gate) = world
+        .towers
+        .iter()
+        .find(|t| t.team == enemy && t.lane == lane && t.kind == TowerKind::Gate && t.alive)
+    {
+        return gate.pos;
+    }
+    if world.is_core_vulnerable(enemy) {
+        world.map.core_pos(enemy)
+    } else {
+        world.map.gate_tower_pos(enemy, if lane == Lane::Top { Lane::Bottom } else { Lane::Top })
+    }
 }
 
 fn next_nav_waypoint(
     map: &MapLayout,
     pos: Vec2,
     goal: Vec2,
-    team: Team,
+    _team: Team,
     lane: Lane,
 ) -> Vec2 {
-    // If leaving own sanctuary toward central jungle or lane, exit past own gate tower first.
-    let in_blue_base = pos.x < 520.0 && pos.y > 490.0 && pos.y < 950.0;
-    let in_red_base = pos.x > map.width - 520.0 && pos.y > 490.0 && pos.y < 950.0;
+    let in_blue_base = pos.x < 910.0 && pos.y > 855.0 && pos.y < map.height - 855.0;
+    let in_red_base = pos.x > map.width - 910.0 && pos.y > 855.0 && pos.y < map.height - 855.0;
 
-    if in_blue_base && goal.x > 640.0 {
-        let exit_lane = if goal.y < map.height * 0.5 { Lane::Top } else if goal.y > map.height * 0.5 { Lane::Bottom } else { lane };
+    if in_blue_base && goal.x > 1080.0 {
+        let exit_lane = if goal.y < map.height * 0.5 {
+            Lane::Top
+        } else if goal.y > map.height * 0.5 {
+            Lane::Bottom
+        } else {
+            lane
+        };
         return map.gate_tower_pos(Team::Blue, exit_lane);
     }
-    if in_red_base && goal.x < map.width - 640.0 {
-        let exit_lane = if goal.y < map.height * 0.5 { Lane::Top } else if goal.y > map.height * 0.5 { Lane::Bottom } else { lane };
+    if in_red_base && goal.x < map.width - 1080.0 {
+        let exit_lane = if goal.y < map.height * 0.5 {
+            Lane::Top
+        } else if goal.y > map.height * 0.5 {
+            Lane::Bottom
+        } else {
+            lane
+        };
         return map.gate_tower_pos(Team::Red, exit_lane);
     }
 
-    // If heading into own base from the central jungle, route via nearest own gate tower.
-    let goal_in_blue_base = goal.x < 450.0 && (goal.y - map.height * 0.5).abs() < 200.0;
-    let goal_in_red_base = goal.x > map.width - 450.0 && (goal.y - map.height * 0.5).abs() < 200.0;
-    if goal_in_blue_base && pos.x > 640.0 && pos.y > 450.0 && pos.y < 990.0 {
+    let goal_in_blue_base = goal.x < 780.0 && (goal.y - map.height * 0.5).abs() < 340.0;
+    let goal_in_red_base = goal.x > map.width - 780.0 && (goal.y - map.height * 0.5).abs() < 340.0;
+    if goal_in_blue_base && pos.x > 1080.0 && pos.y > 780.0 && pos.y < map.height - 780.0 {
         let exit_lane = if pos.y < map.height * 0.5 { Lane::Top } else { Lane::Bottom };
         return map.gate_tower_pos(Team::Blue, exit_lane);
     }
-    if goal_in_red_base && pos.x < map.width - 640.0 && pos.y > 450.0 && pos.y < 990.0 {
+    if goal_in_red_base && pos.x < map.width - 1080.0 && pos.y > 780.0 && pos.y < map.height - 780.0 {
         let exit_lane = if pos.y < map.height * 0.5 { Lane::Top } else { Lane::Bottom };
         return map.gate_tower_pos(Team::Red, exit_lane);
     }
 
-    // If crossing between Top/Bottom lane and Central Jungle across the center divider (x in 940..1460),
-    // steer through the nearest jungle corridor entrance (x = 855 or x = 1545).
-    let in_top_lane = pos.y < 325.0;
-    let in_bot_lane = pos.y > map.height - 325.0;
-    let goal_in_jungle = goal.y > 400.0 && goal.y < map.height - 400.0 && goal.x > 740.0 && goal.x < map.width - 740.0;
-    if (in_top_lane || in_bot_lane) && goal_in_jungle && pos.x > 920.0 && pos.x < 1480.0 {
-        let door_x = if pos.x < map.width * 0.5 { 855.0 } else { 1545.0 };
-        let door_y = if in_top_lane { 340.0 } else { map.height - 340.0 };
+    // Cross between lane and central jungle through the 4 wide corridors (x ~= 1495 or x ~= 2705).
+    let in_top_lane = pos.y < 570.0;
+    let in_bot_lane = pos.y > map.height - 570.0;
+    let goal_in_jungle =
+        goal.y > 700.0 && goal.y < map.height - 700.0 && goal.x > 1300.0 && goal.x < map.width - 1300.0;
+    if (in_top_lane || in_bot_lane) && goal_in_jungle && pos.x > 1620.0 && pos.x < map.width - 1620.0 {
+        let door_x = if pos.x < map.width * 0.5 { 1495.0 } else { map.width - 1495.0 };
+        let door_y = if in_top_lane { 595.0 } else { map.height - 595.0 };
         return Vec2::new(door_x, door_y);
     }
 
-    let _ = team;
     goal
 }
 
-fn avoid_wall_ahead(map: &MapLayout, pos: Vec2, dir: Vec2, radius: f32) -> Vec2 {
+fn avoid_wall_ahead(world: &SimWorld, pos: Vec2, dir: Vec2, radius: f32, team: Team) -> Vec2 {
     if dir.len_sq() < 1e-4 {
         return dir;
     }
-    let probe = pos.add(dir.scale(radius + 24.0));
-    if !map.hits_wall(probe, radius) {
+    let probe = pos.add(dir.scale(radius + 26.0));
+    if !world.hits_any_wall(probe, radius, team) {
         return dir;
     }
-    // Try rotating left or right to slide cleanly along walls.
     for angle in [0.55f32, -0.55, 1.1, -1.1, 1.55, -1.55] {
         let cand = dir.rotate(angle);
-        if !map.hits_wall(pos.add(cand.scale(radius + 22.0)), radius) {
+        if !world.hits_any_wall(pos.add(cand.scale(radius + 24.0)), radius, team) {
             return cand;
         }
     }
@@ -202,7 +245,7 @@ fn compute_dodge_vector(world: &SimWorld, hero_index: usize) -> Vec2 {
         }
         match t.shape {
             TelegraphShape::Circle { radius } => {
-                let danger = radius + h.radius + 14.0;
+                let danger = radius + h.radius + 16.0;
                 let delta = h.pos.sub(t.origin);
                 if delta.len_sq() < danger * danger {
                     evade = evade.add(delta.normalize_or(Vec2::new(0.0, 1.0)));
@@ -211,7 +254,7 @@ fn compute_dodge_vector(world: &SimWorld, hero_index: usize) -> Vec2 {
             TelegraphShape::Fan { dir, radius, half_angle } => {
                 let delta = h.pos.sub(t.origin);
                 let d_sq = delta.len_sq();
-                let danger = radius + h.radius + 12.0;
+                let danger = radius + h.radius + 14.0;
                 if d_sq < danger * danger && d_sq > 1e-4 {
                     let n = delta.normalize_or(dir);
                     if n.dot(dir) >= (half_angle + 0.15).cos() {
@@ -230,7 +273,7 @@ fn compute_dodge_vector(world: &SimWorld, hero_index: usize) -> Vec2 {
         }
         let rel = h.pos.sub(p.pos);
         let ahead = rel.dot(p.dir);
-        if ahead > 0.0 && ahead < 260.0 {
+        if ahead > 0.0 && ahead < 280.0 {
             let perp = p.dir.perp();
             let lateral = rel.dot(perp);
             if lateral.abs() < p.radius + h.radius + 20.0 {
