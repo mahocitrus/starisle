@@ -140,9 +140,53 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
+  package-web:
+    name: Package Web (wasm32-unknown-emscripten full)
+    needs: sim-tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: ver
+        uses: gizlet/.github/.github/actions/version@latest
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: "4.0.6"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-emscripten
+      - name: Install libclang for bindgen
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends libclang-dev
+      - name: Build web bundle
+        run: bash scripts/web.sh
+      - name: Pack .gzl
+        run: |
+          python3 scripts/pack_gzl.py \
+            --version "${{ steps.ver.outputs.version }}" \
+            --target wasm32-unknown-emscripten \
+            --tier full \
+            --entry index.html \
+            --dir dist/web \
+            --out-dir dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gizlet-packages-web
+          path: dist/*.gzl
+          if-no-files-found: error
+          overwrite: true
+
   packages:
     name: Collect packages
-    needs: [package-aarch64, package-linux-x64, package-windows-x64]
+    needs: [package-aarch64, package-linux-x64, package-windows-x64, package-web]
     runs-on: ubuntu-24.04
     permissions:
       contents: read

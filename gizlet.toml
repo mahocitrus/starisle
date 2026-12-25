@@ -1,6 +1,6 @@
 id = "io.gizlet.xianting"
 name = "弦庭"
-version = "0.20.0"
+version = "0.21.0"
 category = "game"
 description = "面向低性能掌机的原生 3v3 MOBA：纯十字键+ABXY零瞄准走位博弈、最大生命值仇恨与2×2×2技能质变。"
 subcategories = ["action", "strategy"]
@@ -50,3 +50,8 @@ entry = "bin/xianting-client"
 target = "x86_64-pc-windows-msvc"
 tier = "lite"
 entry = "bin/xianting-client.exe"
+
+[[packages]]
+target = "wasm32-unknown-emscripten"
+tier = "full"
+entry = "index.html"
