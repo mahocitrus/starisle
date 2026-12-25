@@ -858,6 +858,43 @@ class GearUpgradeTests(unittest.TestCase):
         self.assertAlmostEqual(h.move_speed, old_speed * 1.06)
 
 
+class BountyAndAssistTests(unittest.TestCase):
+    def test_shutdown_bounty_and_assist_are_awarded(self):
+        g = new_game(blue=("lan", "zheng", "pan"), human_slot=0, time=60.0)
+        h = g.human
+        mate = g.blue_heroes[1]
+        victim = g.red_heroes[0]
+        h.x, h.y = CENTER
+        mate.x, mate.y = CENTER[0] + 20.0, CENTER[1]
+        victim.x, victim.y = CENTER[0] + 30.0, CENTER[1]
+        victim.kill_streak = 4
+        h.gold = 0.0
+        g.handle_death(victim, 0, h)
+        self.assertEqual(h.kills, 1)
+        self.assertEqual(h.kill_streak, 1)
+        self.assertEqual(victim.kill_streak, 0)
+        self.assertEqual(mate.assists, 1)
+        self.assertAlmostEqual(h.gold, 120.0 + 100.0)  # 4-streak shutdown bounty
+        self.assertIn("终结", g.announce)
+        self.assertGreater(g.announce_until, g.time)
+
+    def test_streaks_show_announcements_and_reset_on_death(self):
+        g = new_game(blue=("lan", "zheng", "pan"), human_slot=0, time=60.0)
+        h = g.human
+        h.x, h.y = CENTER
+        for index in (0, 1):
+            victim = g.red_heroes[index]
+            victim.x, victim.y = CENTER[0] + 20.0, CENTER[1]
+            if index == 1:
+                h.kill_streak = 2  # next kill reaches three
+            g.handle_death(victim, 0, h)
+        self.assertEqual(h.kill_streak, 3)
+        self.assertIn("连杀", g.announce)
+        self.assertEqual(g.red_heroes[1].kill_streak, 0)
+        g.handle_death(h, 1, g.red_heroes[2])
+        self.assertEqual(h.kill_streak, 0)
+
+
 class AnnouncementTests(unittest.TestCase):
     def test_hero_kill_sets_center_announcement(self):
         g = new_game()

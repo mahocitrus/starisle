@@ -1,6 +1,6 @@
 id = "io.github.mahocitrus.xianting"
 name = "Xianting"
-version = "0.14.0"
+version = "0.15.0"
 kind = "app"
 category = "game"
 platform = "native"

@@ -284,6 +284,8 @@ class Hero(Unit):
         self.upgrade_points = 0
         self.kills = 0
         self.deaths = 0
+        self.assists = 0
+        self.kill_streak = 0
         self.damage_done = 0.0
         self.respawn_at = 0.0
         self.gold = 0.0
@@ -869,6 +871,10 @@ class Game:
         victim_team = target.team
         if target.kind == "hero":
             assert isinstance(target, Hero)
+            enemy_team = 1 - victim_team
+            killer = source if isinstance(source, Hero) and source.team == enemy_team else None
+            victim_streak = target.kill_streak
+            target.kill_streak = 0
             target.deaths += 1
             target.respawn_at = self.time + clamp(4.0 + target.level * 0.5 + self.time / 180.0, 4.0, 10.0)
             target.shield = 0.0
@@ -887,23 +893,33 @@ class Game:
             if source is self.human:
                 self.cue("kill_confirm")
             self.add_log(f"{target.name} 被击败")
-            if isinstance(source, Hero) and source.team == 1 - victim_team:
-                self.add_announcement(f"{'蓝' if source.team == 0 else '红'}方击杀 · {source.name} 击败了 {target.name}", 2.4)
+            bounty = 0
+            if killer is not None:
+                killer.kills += 1
+                killer.kill_streak += 1
+                if victim_streak >= 3:
+                    bounty = min(200, 50 * (victim_streak - 2))
+                    self.add_log(f"{killer.name} 终结了 {target.name} 的 {victim_streak} 连杀 · 赏金 +{bounty} 金")
+                    self.add_announcement(f"终结！{killer.name} 击败 {target.name} · 赏金 +{bounty} 金", 3.0)
+                elif killer.kill_streak >= 3:
+                    self.add_announcement(f"{'蓝' if killer.team == 0 else '红'}方 {killer.name} 达成 {killer.kill_streak} 连杀！", 2.8)
+                else:
+                    self.add_announcement(f"{'蓝' if killer.team == 0 else '红'}方击杀 · {killer.name} 击败了 {target.name}", 2.4)
             else:
                 self.add_announcement(f"{'蓝' if victim_team == 0 else '红'}方 {target.name} 倒下了", 2.4)
-            enemy_team = 1 - victim_team
             if enemy_team in (0, 1):
-                if isinstance(source, Hero) and source.team == enemy_team:
-                    source.kills += 1
-                    self.gain_xp(source, 95.0)
-                    self.gain_gold(source, 120.0)
+                if killer is not None:
+                    self.gain_xp(killer, 95.0)
+                    self.gain_gold(killer, 120.0 + bounty)
                 for h in self.heroes:
-                    if h.team == enemy_team and h is not source and h.alive and dist(h.x, h.y, target.x, target.y) <= 190:
+                    if h.team == enemy_team and h is not killer and h.alive and dist(h.x, h.y, target.x, target.y) <= 190:
+                        h.assists += 1
                         self.gain_xp(h, 45.0)
                         self.gain_gold(h, 50.0)
                 if not isinstance(source, Hero) and enemy_team in (0, 1):
                     for h in self.heroes:
                         if h.team == enemy_team and h.alive:
+                            h.assists += 1
                             self.gain_xp(h, 35.0)
                             self.gain_gold(h, 30.0)
             return

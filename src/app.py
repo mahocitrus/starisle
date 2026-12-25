@@ -564,7 +564,7 @@ class App:
         return [
             ("目标：推进兵线，攻破核心", [
                 "跟随小兵沿上、下两路推进。先拆两座门塔，再伤害并击破敌方核心。",
-                "补刀小兵、击败英雄、清理野点和击杀中央 Boss 都能获得经验与金币。",
+                "补刀、击败英雄、清野和击杀 Boss 都给经验与金币；连杀 3 次以上有额外终结赏金。",
                 "中央 Boss 会按顶部倒计时出现；击杀后全队 +1 升级点，等级最高 6 级。",
                 "阵亡后会在基地重生。时间到仍未分胜负，会按核心耐久、再按门塔总耐久判定。",
             ]),
@@ -1051,7 +1051,7 @@ class App:
         for line in controls:
             self._draw_text(s, line, 18, MUTED, (CANVAS_W // 2, y), False, "center")
             y += 25
-        self._draw_text(s, "v0.14 · 极速对决模式 · 装备双分支／专属质变／被动／新手指南 · 队友与对手由 bot 控制", 16, "#7896A8", (CANVAS_W // 2, 700), False, "center")
+        self._draw_text(s, "v0.15 · 连杀与终结赏金 · 极速对决／装备双分支／专属质变／被动 · 队友与对手由 bot 控制", 16, "#7896A8", (CANVAS_W // 2, 700), False, "center")
 
     def _hero_emblem(self, surf: pygame.Surface, cx: int, cy: int, r: int, key: str, ring=None, dim: bool = False) -> None:
         data = HEROES[key]
@@ -1886,8 +1886,8 @@ class App:
             self._panel(s, pygame.Rect(120, 520, 720, 28), fill="#0B1923", outline=LINE_BRIGHT, radius=12, width=1)
             self._draw_text(
                 s,
-                f"你 · 伤害 {int(human.damage_done)} · 击败 {human.kills} · 阵亡 {human.deaths} · 金币 {int(human.gold)} · 装备 {len(human.items)}/6",
-                15,
+                f"你 · 伤害 {int(human.damage_done)} · 击败 {human.kills} · 助攻 {human.assists} · 阵亡 {human.deaths} · 金币 {int(human.gold)} · 装备 {len(human.items)}/6",
+                14,
                 GOLD_LIGHT,
                 (CANVAS_W // 2, 534),
                 True,
