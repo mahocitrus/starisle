@@ -4,10 +4,10 @@
 
 ## 当前目标
 
-实现并验证 v0.2 可玩的 3v3 机器人对战——Gizlet OS 原生包与浏览器版——并完成两个目标的打包、发布。发布路线已由用户于 2026-12-25 确认：**GitHub 发布**，目标为仓库 `mahocitrus/xianting`。该仓库最初为私有，后来用户同意改为公开以启用 Play online。不要再次询问路线，也不要添加 `hosted`（那是本机发布路线）。
+实现并验证可玩的 3v3 机器人对战——Gizlet OS 原生包与浏览器版——并完成两个目标的打包、发布。发布路线已由用户于 2026-12-25 确认：**GitHub 发布**，目标为仓库 `mahocitrus/xianting`。该仓库最初为私有，后来用户同意改为公开以启用 Play online。不要再次询问路线，也不要添加 `hosted`（那是本机发布路线）。
 
-- v0.1.0 已上线，仅面向 Gizlet OS；v0.2.0 新增浏览器版；v0.2.1 改为跟随镜头与右下角小地图；当前 v0.3.0 把战场地形从蓝图 640×480 整体放大 1.5 倍到 960×720（单位尺寸、射程不变；英雄和小兵移速 ×1.2），并修正下路 `lane_path` 的起点方向。镜头为跟随玩家的 1.45× 裁切。发布状态以 GitHub Actions 和 Gizlet Store 的实际验证为准。
-- 发布通过 `.github/workflows/store-ci.yml`。每次推送到 `main` 都会发布开发版；在 `main` 的历史提交上推送与版本一致的标签（例如 `v0.2.0`）会发布稳定版。CI 的 `package-web` 作业构建并测试网页包，`packages` 汇合两个目标的产物。
+- v0.1.0 已上线，仅面向 Gizlet OS；v0.2.0 新增浏览器版；v0.2.1 改为跟随镜头与右下角小地图；v0.3.0 修正下路 `lane_path` 方向；当前 v0.4.0 把战场地形从蓝图 640×480 整体放大 3 倍到 1920×1440（`MAP_SCALE = 3.0`；单位尺寸、射程不变；英雄和小兵移速为蓝图值 ×1.2）。`WORLD_SCALE = 1.0`，镜头 `CAMERA_ZOOM = 2.175`，视野约 441×331 设计单位，占地图宽度 23%，接近王者峡谷“视野直径约为地图边长 1/4”的比例。发布状态以 GitHub Actions 和 Gizlet Store 的实际验证为准。
+- 发布通过 `.github/workflows/store-ci.yml`。每次推送到 `main` 都会发布开发版；在 `main` 的历史提交上推送与版本一致的标签（例如 `v0.4.0`）会发布稳定版。CI 的 `package-web` 作业构建并测试网页包，`packages` 汇合两个目标的产物。Gizlet 的 reusable workflow 目前把 Store 的 `scanning` 状态当成异常；等扫描变成 `ready` 后对失败 job 执行 `gh run rerun --failed` 即可，不要因此改动或重打产物。
 - 仓库已公开，Gizlet GitHub App 已获授权。Gizlet 当前只对公开仓库开放 **Play online**；私有仓库即使有网页包也不会得到 play_url。
 - 每次推送或发布前先在本地跑完测试、项目检查和打包检查。
 - **Play online** 只是 gizlet.io 上启动浏览器版的入口，仍是离线单机机器人对战，不是联机模式。
@@ -58,8 +58,8 @@
 - `src/game.py`：纯 Python 对局模拟；不导入 pygame。
 - `src/bot.py`：简单机器人决策。
 - `src/draft.py`：十人全池 BP。
-- `src/app.py`：原生和网页共用的 pygame 输入、菜单、升级面板、绘制与网页帧逻辑。对局先把 960×720 设计坐标（按 1.5 比例画成 1440×1080 世界层）绘出，再用跟随 `game.human` 的 1.45× 镜头裁切放大到 960×720；HUD 固定在屏幕坐标，右下角小地图显示全图、单位、当前视野框并标出玩家。`_camera_view()` 负责缩放与地图边界钳制。菜单背景使用缩到画布尺寸的 `map_bg`，对局世界背景是 `world_bg`。
-- `src/geometry.py`：地图坐标、两条兵线（都从己方基地指向敌方基地）、基地、门塔、野点、Boss 与可行走区域；`MAP_SCALE = 1.5`。新增地图要素时让 `is_walkable()` 与实际布局保持一致，并更新 `tests/test_rules.py` 的路线与导航测试。
+- `src/app.py`：原生和网页共用的 pygame 输入、菜单、升级面板、绘制与网页帧逻辑。对局先把 1920×1440 设计坐标（`WORLD_SCALE = 1.0`）绘到世界层，再用跟随 `game.human` 的 2.175× 镜头裁切显示 441×331 设计单位到 960×720；HUD 固定在屏幕坐标，右下角小地图显示全图、单位、当前视野框并标出玩家。`_camera_view()` 负责缩放与地图边界钳制。菜单背景使用缩到画布尺寸的 `map_bg`，对局世界背景是 `world_bg`。
+- `src/geometry.py`：地图坐标、两条兵线（都从己方基地指向敌方基地）、基地、门塔、野点、Boss 与可行走区域；`MAP_SCALE = 3.0`。新增地图要素时让 `is_walkable()` 与实际布局保持一致，并更新 `tests/test_rules.py` 的路线与导航测试。
 - `src/web_main.py`：浏览器帧入口；`boot`/`resize`/`step` 驱动同一个 `App`，`status` 给测试提供只读状态，`test_finish` 是测试钩子。
 - `web/index.html`、`web/handheld.css`、`web/handheld.js`：改编自 Gizlet MIT 手持外壳的独立页面外壳；在 player 中只保留画面。
 - `web/game.js`：加载 Pyodide 和 pygame-ce wheel、把源码／资源写入 MEMFS、同步视口、用 `requestAnimationFrame` 调用 `web_main.py` 的桥接代码；游戏逻辑不在这里。
@@ -91,7 +91,7 @@
 
 当前本地记录：`scripts/dev.py test` 通过（当前 37 个，以实际输出为准），`scripts/dev.py check` 为 0 error、0 warning，`scripts/dev.py web` 与 `scripts/dev.py test-web` 通过（standalone 与 sandboxed frame 两项），`scripts/dev.py package all` 生成 Gizlet OS 与网页两个 `.gzl`。线上状态以 GitHub Actions 与 Gizlet Store 的实际验证为准。Store 图标、封面和 1024×768 截图位于 `store/`，来源与许可证记录在 `ASSETS.md`。
 
-## 已知简化（v0.1 延续到 v0.3）
+## 已知简化（v0.1 延续到 v0.4）
 
 - 升级先使用共享的通用三阶模板，不逐个实现设计稿里的 180 个专属升级。
 - 每处野点是一个简化的野怪群单位。

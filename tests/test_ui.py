@@ -193,6 +193,10 @@ class HeadlessUITests(unittest.TestCase):
         left, top, view_w, view_h = camera
         self.assertLess(view_w, WORLD_W)
         self.assertLess(view_h, WORLD_H)
+        # Keep the camera at the MOBA-like proportion (about a quarter of the
+        # map width, similar to Honor of Kings' vision/map ratio).
+        self.assertGreater(view_w / WORLD_W, 0.20)
+        self.assertLess(view_w / WORLD_W, 0.26)
         self.assertAlmostEqual(left + view_w / 2.0, CENTER[0])
         self.assertAlmostEqual(top + view_h / 2.0, CENTER[1])
         human.x, human.y = 5.0, 5.0

@@ -77,7 +77,7 @@ _NAV: NavGrid | None = None
 def get_nav() -> NavGrid:
     global _NAV
     if _NAV is None:
-        _NAV = NavGrid(12.0)
+        _NAV = NavGrid(24.0)
     return _NAV
 
 

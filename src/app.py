@@ -38,6 +38,7 @@ from .geometry import (
     JUNGLE_RX,
     JUNGLE_RY,
     LANE_HALF_WIDTH,
+    MAP_SCALE,
     TOP_LANE,
     WORLD_H,
     WORLD_W,
@@ -48,12 +49,13 @@ from .geometry import (
 from .heroes import HEROES, HERO_ORDER, ROLE_LABEL
 
 CANVAS_W, CANVAS_H = 960, 720
-WORLD_SCALE = 1.5
-# The arena was enlarged to 960 x 720 design units; the world layer is drawn at
-# WORLD_SCALE and the match camera shows a 1.45x crop of that larger arena.
+WORLD_SCALE = 1.0
+# The arena is 1920 x 1440 design units (the blueprint enlarged 3x).  The
+# camera shows about 441 x 331 design units: 23% of the map width, close to
+# Honor of Kings' roughly 24% vision-diameter-to-map-width proportion.
 WORLD_PX_W = int(round(WORLD_W * WORLD_SCALE))
 WORLD_PX_H = int(round(WORLD_H * WORLD_SCALE))
-CAMERA_ZOOM = 1.45
+CAMERA_ZOOM = 2.175
 MINIMAP_RECT = pygame.Rect(776, 510, 170, 128)
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -284,12 +286,12 @@ class App:
             pygame.draw.ellipse(s, rgb(BLUE_DARK if team == 0 else RED_DARK), rect)
         # Boss arena and the two camps.
         bx, by = self._P(*BOSS_POSITION)
-        pygame.draw.circle(s, rgb("#514535"), (bx, by), int(48 * WORLD_SCALE))
-        pygame.draw.circle(s, rgb("#8D7953"), (bx, by), int(48 * WORLD_SCALE), 2)
+        pygame.draw.circle(s, rgb("#514535"), (bx, by), int(48 * MAP_SCALE * WORLD_SCALE))
+        pygame.draw.circle(s, rgb("#8D7953"), (bx, by), int(48 * MAP_SCALE * WORLD_SCALE), 2)
         for i, (cx, cy) in enumerate(CAMP_POSITIONS):
             px, py = self._P(cx, cy)
-            pygame.draw.circle(s, rgb("#3A604A"), (px, py), int(29 * WORLD_SCALE))
-            pygame.draw.circle(s, rgb("#5D8A67"), (px, py), int(29 * WORLD_SCALE), 2)
+            pygame.draw.circle(s, rgb("#3A604A"), (px, py), int(29 * MAP_SCALE * WORLD_SCALE))
+            pygame.draw.circle(s, rgb("#5D8A67"), (px, py), int(29 * MAP_SCALE * WORLD_SCALE), 2)
         # Subtle lane centre hints.
         for lane in ("top", "bottom"):
             pts = self._lane_canvas_points(lane)

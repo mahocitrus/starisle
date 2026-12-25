@@ -1,9 +1,9 @@
 """Fixed map geometry, movement helpers and a small A* navigator.
 
-The blueprint's 640 x 480 layout is enlarged by MAP_SCALE (1.5) to give the
-arena more room: world coordinates are 960 x 720.  Terrain dimensions scale
-with the layout, while unit sizes, speeds and combat ranges stay the same, so
-the extra space is real playable room rather than a cosmetic zoom.
+The blueprint's 640 x 480 layout is enlarged by MAP_SCALE (3.0) to give the
+arena the room of a full MOBA map: world coordinates are 1920 x 1440.  Terrain
+dimensions scale with the layout, while unit sizes, combat ranges stay the
+same, so the extra space is real playable room rather than a cosmetic zoom.
 """
 
 from __future__ import annotations
@@ -12,7 +12,7 @@ import heapq
 import math
 from typing import Callable, Iterable
 
-MAP_SCALE = 1.5
+MAP_SCALE = 3.0
 WORLD_W = int(640 * MAP_SCALE)
 WORLD_H = int(480 * MAP_SCALE)
 
