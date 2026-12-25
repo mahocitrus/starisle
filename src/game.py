@@ -90,22 +90,52 @@ GEAR = (
     {"id": "leech", "name": "汲音", "glyph": "汲", "color": "#F08FB1", "desc": "伤害回复 8%", "cost": 440, "vamp": 0.08},
     {"id": "resonance", "name": "共鸣", "glyph": "鸣", "color": "#FFE59A", "desc": "攻击 +16，最大生命 +120", "cost": 540, "attack": 16, "hp": 120},
 )
+# Every basic item has two advanced branches.  Branch 0 is the pure-scaling
+# form; branch 1 trades some raw power for a second useful stat, giving each
+# purchase a real build decision instead of one linear upgrade.
 GEAR_UPGRADES = {
-    "edge": {"id": "edge_plus", "base": "edge", "name": "破晓锋弦", "glyph": "破", "color": "#FFD479",
-             "desc": "攻击 +30", "cost": 520, "attack": 30},
-    "echo": {"id": "echo_plus", "base": "echo", "name": "回响之心", "glyph": "响", "color": "#7BD9FF",
-             "desc": "技能冷却 −18%，攻击 +8", "cost": 560, "cdr": 0.18, "attack": 8},
-    "bulwark": {"id": "bulwark_plus", "base": "bulwark", "name": "玄铁壁垒", "glyph": "垒", "color": "#DCE8EE",
-                "desc": "最大生命 +480", "cost": 560, "hp": 480},
-    "haste": {"id": "haste_plus", "base": "haste", "name": "逐风靴", "glyph": "靴", "color": "#86F0CA",
-              "desc": "移动速度 +14%", "cost": 520, "speed_pct": 0.14},
-    "leech": {"id": "leech_plus", "base": "leech", "name": "血弦", "glyph": "血", "color": "#FF7FA9",
-              "desc": "伤害回复 14%", "cost": 580, "vamp": 0.14},
-    "resonance": {"id": "resonance_plus", "base": "resonance", "name": "万籁共鸣", "glyph": "籁", "color": "#FFE59A",
-                  "desc": "攻击 +28，最大生命 +260", "cost": 720, "attack": 28, "hp": 260},
+    "edge": (
+        {"id": "edge_plus", "base": "edge", "name": "破晓锋弦", "glyph": "破", "color": "#FFD479",
+         "desc": "攻击 +30", "cost": 520, "attack": 30},
+        {"id": "edge_vamp_plus", "base": "edge", "name": "饮羽锋弦", "glyph": "饮", "color": "#FFB08A",
+         "desc": "攻击 +20，伤害回复 6%", "cost": 560, "attack": 20, "vamp": 0.06},
+    ),
+    "echo": (
+        {"id": "echo_plus", "base": "echo", "name": "回响之心", "glyph": "响", "color": "#7BD9FF",
+         "desc": "技能冷却 −18%，攻击 +8", "cost": 560, "cdr": 0.18, "attack": 8},
+        {"id": "echo_swift_plus", "base": "echo", "name": "流音回响", "glyph": "流", "color": "#8AF0E4",
+         "desc": "技能冷却 −12%，移动速度 +6%", "cost": 560, "cdr": 0.12, "speed_pct": 0.06},
+    ),
+    "bulwark": (
+        {"id": "bulwark_plus", "base": "bulwark", "name": "玄铁壁垒", "glyph": "垒", "color": "#DCE8EE",
+         "desc": "最大生命 +480", "cost": 560, "hp": 480},
+        {"id": "bulwark_burn_plus", "base": "bulwark", "name": "炽刃壁垒", "glyph": "炽", "color": "#FFC08A",
+         "desc": "最大生命 +320，攻击 +14", "cost": 560, "hp": 320, "attack": 14},
+    ),
+    "haste": (
+        {"id": "haste_plus", "base": "haste", "name": "逐风靴", "glyph": "靴", "color": "#86F0CA",
+         "desc": "移动速度 +14%", "cost": 520, "speed_pct": 0.14},
+        {"id": "haste_cast_plus", "base": "haste", "name": "踏音靴", "glyph": "踏", "color": "#9BD8FF",
+         "desc": "移动速度 +8%，技能冷却 −6%", "cost": 520, "speed_pct": 0.08, "cdr": 0.06},
+    ),
+    "leech": (
+        {"id": "leech_plus", "base": "leech", "name": "血弦", "glyph": "血", "color": "#FF7FA9",
+         "desc": "伤害回复 14%", "cost": 580, "vamp": 0.14},
+        {"id": "leech_battle_plus", "base": "leech", "name": "战歌弦", "glyph": "歌", "color": "#FF9E8A",
+         "desc": "伤害回复 8%，攻击 +12", "cost": 580, "vamp": 0.08, "attack": 12},
+    ),
+    "resonance": (
+        {"id": "resonance_plus", "base": "resonance", "name": "万籁共鸣", "glyph": "籁", "color": "#FFE59A",
+         "desc": "攻击 +28，最大生命 +260", "cost": 720, "attack": 28, "hp": 260},
+        {"id": "resonance_guard_plus", "base": "resonance", "name": "回生共鸣", "glyph": "生", "color": "#B5EFC0",
+         "desc": "最大生命 +380，技能冷却 −6%", "cost": 720, "hp": 380, "cdr": 0.06},
+    ),
 }
 BASE_GEAR_IDS = frozenset(item["id"] for item in GEAR)
-GEAR_BY_ID = {item["id"]: item for item in (*GEAR, *GEAR_UPGRADES.values())}
+GEAR_BY_ID = {item["id"]: item for item in GEAR}
+for _gear_branches in GEAR_UPGRADES.values():
+    for _branch in _gear_branches:
+        GEAR_BY_ID[_branch["id"]] = _branch
 GEAR_ORDER = {
     "tank": ("bulwark", "edge", "haste", "echo", "leech", "resonance"),
     "damage": ("edge", "echo", "haste", "leech", "bulwark", "resonance"),
@@ -547,18 +577,26 @@ class Game:
             if not self.buy_gear(hero, gear_id):
                 return
         # Once all six slots are filled, bots spend spare gold upgrading their
-        # basic gear in role order.  The human does the same from the shop.
+        # basic gear in role order, slightly preferring the utility branch for
+        # tanks/supports and spreading choices across slots.
         for base_id in order:
             if base_id in hero.items:
-                self.upgrade_gear(hero, base_id)
+                self.upgrade_gear(hero, base_id, self._bot_upgrade_choice(hero, base_id))
 
-    def upgrade_gear(self, hero: Hero, gear_id: str) -> bool:
-        """Upgrade one owned basic item to its advanced form, in place."""
-        upgrade = GEAR_UPGRADES.get(gear_id)
-        if upgrade is None or hero is None or gear_id not in hero.items:
+    def _bot_upgrade_choice(self, hero: Hero, base_id: str) -> int:
+        order = GEAR_ORDER.get(hero.role, GEAR_ORDER["damage"])
+        index = order.index(base_id) if base_id in order else 0
+        role_bias = 1 if hero.role in ("tank", "support") else 0
+        return (hero.slot + role_bias + index) % 2
+
+    def upgrade_gear(self, hero: Hero, gear_id: str, choice_idx: int = 0) -> bool:
+        """Upgrade one owned basic item into one of its two branches."""
+        branches = GEAR_UPGRADES.get(gear_id)
+        if branches is None or hero is None or gear_id not in hero.items:
             return False
-        if upgrade["id"] in hero.items:
+        if choice_idx not in (0, 1) or any(branch["id"] in hero.items for branch in branches):
             return False
+        upgrade = branches[choice_idx]
         if hero.gold + 1e-6 < upgrade["cost"]:
             return False
         old = GEAR_BY_ID[gear_id]

@@ -26,6 +26,8 @@ Welcome to Xianting — a fifteen-minute 3v3 single-player MOBA of twin-lane res
 
 **New in v0.12.0:** each of the six basic items has one advanced form: select an owned item in the Equipment Shop and press A again to spend gold and upgrade it in place, effective immediately; bots also upgrade with spare gold after filling all six slots.
 
+**New in v0.13.0:** each basic item's upgrade is now a two-branch choice. Select an owned item to open the branch screen, compare both routes' effects and costs, then confirm; each item can take only one branch, and bots choose branches by role and slot after filling all six slots.
+
 ## How a match unfolds
 
 A pick-and-ban draft uses all ten heroes: after alternating bans and picks, choose which of Blue's three drafted heroes to control; bots play the other two.
@@ -61,7 +63,7 @@ Destroy the enemy core to win immediately. At 15:00, compare remaining core HP p
 | X | Skill 2 |
 | Y | Skill 3 |
 
-## v0.12 notes and credits
+## v0.13 notes and credits
 
 Xianting remains an offline 3v3 bot-match game: Play online launches the single-player match in your browser, not online multiplayer. There are no accounts, voice, music, or save interface; the short sound effects are synthesized by the project and the browser version has no saves either. Skill upgrades still use one shared three-tier template for every hero, rather than the planned 180 hero-specific upgrades; the art is 2D vector shapes and single-glyph emblems.
 

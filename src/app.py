@@ -186,6 +186,8 @@ class App:
         self.pause_selected = 0
         self.shop_open = False
         self.shop_selected = 0
+        self.shop_upgrade_base: str | None = None
+        self.shop_upgrade_choice = 0
 
         self._prev_buttons: set[str] = set()
         self._prev_dir_code: str | None = None
@@ -477,6 +479,7 @@ class App:
             self.pause_open = True
             self.pause_selected = 0
             self.shop_open = False
+            self.shop_upgrade_base = None
         self.draw()
         self.present()
 
@@ -488,6 +491,7 @@ class App:
         self.scene = "draft"
         self.pause_open = False
         self.shop_open = False
+        self.shop_upgrade_base = None
 
     def start_game(
         self,
@@ -515,6 +519,8 @@ class App:
         self.pause_selected = 0
         self.shop_open = False
         self.shop_selected = 0
+        self.shop_upgrade_base = None
+        self.shop_upgrade_choice = 0
 
     def _open_upgrade_overlay_if_needed(self) -> None:
         g = self.game
@@ -567,7 +573,7 @@ class App:
             ("成长：升级二选一，金币自由出装", [
                 "获得升级点后，方向键选择技能强化、A 确认。每个技能最多升级 3 次，第 3 次是专属质变。",
                 "英雄在 1 级时拥有一个常驻被动，选人画面会显示说明；升级不会改变最大生命值。",
-                "金币足够时，START → 装备商店 → 方向键选择 → A 购买。六件装备不限顺序；已拥有的装备再按 A 可花金币进阶，立即生效。",
+                "金币足够时，START → 装备商店 → 方向键选择 → A 购买。六件装备不限顺序；已拥有的装备再按 A，可从两个进阶分支中选一个并立即生效。",
                 "每个英雄都能打任何位置：分路决定起点，角色决定机器人队友的自动出装顺序。",
             ]),
         ]
@@ -771,6 +777,7 @@ class App:
         self.upgrade_options = None
         self.pause_open = False
         self.shop_open = False
+        self.shop_upgrade_base = None
 
     def _pause_button_rects(self) -> list[pygame.Rect]:
         return [pygame.Rect(270, 292 + i * 62, 420, 54) for i in range(4)]
@@ -782,10 +789,52 @@ class App:
             rects.append(pygame.Rect(96 + col * 384, 160 + row * 154, 366, 138))
         return rects
 
+    def _shop_branch_rects(self) -> list[pygame.Rect]:
+        return [pygame.Rect(82, 196, 386, 342), pygame.Rect(492, 196, 386, 342)]
+
+    def _handle_shop_branch(self, inp: InputFrame) -> None:
+        g = self.game
+        assert g is not None and g.human is not None
+        base_id = self.shop_upgrade_base
+        branches = GEAR_UPGRADES.get(base_id) if base_id is not None else None
+        if branches is None:
+            self.shop_upgrade_base = None
+            return
+        if "START" in inp.pressed:
+            self.audio.play("ui_confirm")
+            self.shop_open = False
+            self.pause_open = False
+            self.shop_upgrade_base = None
+            return
+        if "B" in inp.pressed:
+            self.audio.play("ui_back")
+            self.shop_upgrade_base = None
+            return
+        clicked = None
+        if inp.click is not None:
+            for i, rect in enumerate(self._shop_branch_rects()):
+                if rect.collidepoint(inp.click):
+                    clicked = i
+                    break
+        if clicked is not None:
+            self.shop_upgrade_choice = clicked
+        elif inp.dirs:
+            self.shop_upgrade_choice = 1 - self.shop_upgrade_choice
+        if "A" in inp.pressed or clicked is not None:
+            if g.upgrade_gear(g.human, base_id, self.shop_upgrade_choice):
+                self._play_game_cues(g)
+                self.shop_upgrade_base = None
+                self.shop_upgrade_choice = 0
+            else:
+                self.audio.play("ui_back")
+
     def _handle_shop(self, inp: InputFrame) -> None:
         g = self.game
         assert g is not None and g.human is not None
         human = g.human
+        if self.shop_upgrade_base is not None:
+            self._handle_shop_branch(inp)
+            return
         if "START" in inp.pressed:
             self.audio.play("ui_confirm")
             self.shop_open = False
@@ -813,14 +862,13 @@ class App:
                 self.shop_selected = (self.shop_selected + 2) % n
         if "A" in inp.pressed or clicked is not None:
             gear_id = GEAR[self.shop_selected]["id"]
-            upgrade = GEAR_UPGRADES.get(gear_id)
-            if upgrade is not None and upgrade["id"] in human.items:
+            branches = GEAR_UPGRADES[gear_id]
+            if any(branch["id"] in human.items for branch in branches):
                 self.audio.play("ui_back")
             elif gear_id in human.items:
-                if g.upgrade_gear(human, gear_id):
-                    self._play_game_cues(g)
-                else:
-                    self.audio.play("ui_back")
+                self.shop_upgrade_base = gear_id
+                self.shop_upgrade_choice = 0
+                self.audio.play("ui_confirm")
             elif g.buy_gear(human, gear_id):
                 self._play_game_cues(g)
             else:
@@ -855,6 +903,8 @@ class App:
                 self.audio.play("ui_confirm")
                 self.shop_open = True
                 self.shop_selected = 0
+                self.shop_upgrade_base = None
+                self.shop_upgrade_choice = 0
             elif self.pause_selected == 2:
                 self.audio.enabled = not self.audio.enabled
                 if self.audio.enabled:
@@ -885,6 +935,7 @@ class App:
             self.pause_open = True
             self.pause_selected = 0
             self.shop_open = False
+            self.shop_upgrade_base = None
             self.audio.play("pause")
             return
         if g.human is not None and not g.human.alive:
@@ -990,7 +1041,7 @@ class App:
         for line in controls:
             self._draw_text(s, line, 18, MUTED, (CANVAS_W // 2, y), False, "center")
             y += 25
-        self._draw_text(s, "v0.12 · 装备进阶 · 全技能专属质变／被动／商店／新手指南 · 队友与对手由 bot 控制", 16, "#7896A8", (CANVAS_W // 2, 700), False, "center")
+        self._draw_text(s, "v0.13 · 装备双分支进阶 · 全技能专属质变／被动／商店／新手指南 · 队友与对手由 bot 控制", 16, "#7896A8", (CANVAS_W // 2, 700), False, "center")
 
     def _hero_emblem(self, surf: pygame.Surface, cx: int, cy: int, r: int, key: str, ring=None, dim: bool = False) -> None:
         data = HEROES[key]
@@ -1505,13 +1556,13 @@ class App:
         self._draw_text(s, f"{h.name} · {h.title}", 21, TEXT, (82, 651), True)
         can_buy = any(
             gear["id"] not in h.items
-            and GEAR_UPGRADES[gear["id"]]["id"] not in h.items
+            and not any(branch["id"] in h.items for branch in GEAR_UPGRADES[gear["id"]])
             and h.gold + 1e-6 >= gear["cost"]
             for gear in GEAR
         )
         can_buy = can_buy or any(
-            base_id in h.items and h.gold + 1e-6 >= upgrade["cost"]
-            for base_id, upgrade in GEAR_UPGRADES.items()
+            base_id in h.items and any(h.gold + 1e-6 >= branch["cost"] for branch in branches)
+            for base_id, branches in GEAR_UPGRADES.items()
         )
         self._draw_text(s, f"金币 {int(h.gold)}", 14, GOLD if can_buy else GOLD_LIGHT, (322, 650), True, "topright")
         for i in range(6):
@@ -1625,13 +1676,18 @@ class App:
         g = self.game
         assert g is not None and g.human is not None
         h = g.human
+        if self.shop_upgrade_base is not None:
+            self._draw_shop_branch_overlay()
+            return
         shade = pygame.Surface((CANVAS_W, CANVAS_H), pygame.SRCALPHA)
         shade.fill((3, 9, 14, 238))
         s.blit(shade, (0, 0))
         panel = pygame.Rect(54, 24, 852, 672)
         self._panel(s, panel, fill="#08141D", outline=LINE_BRIGHT, radius=24, width=2)
         self._draw_text(s, "装备商店", 38, GOLD_LIGHT, (CANVAS_W // 2, 58), True, "center")
-        upgraded_count = sum(1 for upgrade in GEAR_UPGRADES.values() if upgrade["id"] in h.items)
+        upgraded_count = sum(
+            1 for branches in GEAR_UPGRADES.values() for branch in branches if branch["id"] in h.items
+        )
         self._draw_text(
             s,
             f"{h.name} · 金币 {int(h.gold)} · 已购 {len(h.items)}/6 · 已进阶 {upgraded_count}/6 · 对局暂停中",
@@ -1644,13 +1700,14 @@ class App:
         rects = self._shop_card_rects()
         for i, (gear, rect) in enumerate(zip(GEAR, rects)):
             selected = i == self.shop_selected
-            upgrade = GEAR_UPGRADES[gear["id"]]
+            branches = GEAR_UPGRADES[gear["id"]]
+            upgrade = next((branch for branch in branches if branch["id"] in h.items), None)
             base_owned = gear["id"] in h.items
-            upgraded = upgrade["id"] in h.items
+            upgraded = upgrade is not None
             owned = base_owned or upgraded
             shown = upgrade if upgraded else gear
             affordable = h.gold + 1e-6 >= gear["cost"]
-            can_upgrade = h.gold + 1e-6 >= upgrade["cost"]
+            can_upgrade = any(h.gold + 1e-6 >= branch["cost"] for branch in branches)
             fill = "#1A3140" if selected else PANEL
             edge = GOLD if selected else (GREEN if owned else LINE_BRIGHT)
             self._panel(s, rect, fill=fill, outline=edge, radius=14, width=3 if selected else 2)
@@ -1673,14 +1730,74 @@ class App:
                 if upgraded:
                     self._draw_text(s, "已达最高阶", 13, MUTED, (rect.x + 80, rect.y + 91), False)
                 elif base_owned:
-                    text = f"A 进阶 {upgrade['name']} · {upgrade['cost']} 金"
-                    self._draw_text(s, text, 13, GOLD_LIGHT if can_upgrade else "#B68D78", (rect.x + 80, rect.y + 91), False)
+                    self._draw_text(s, "A 选择进阶分支", 13, GOLD_LIGHT if can_upgrade else "#B68D78", (rect.x + 80, rect.y + 91), False)
                 elif affordable:
                     self._draw_text(s, "A 购买", 13, GOLD_LIGHT, (rect.x + 80, rect.y + 91), False)
                 else:
                     self._draw_text(s, f"还差 {int(gear['cost'] - h.gold + 0.999)} 金", 13, "#B68D78", (rect.x + 80, rect.y + 91), False)
         self._draw_text(s, "方向键选择 · A 购买／进阶 · B 返回暂停选单", 18, GOLD_LIGHT, (CANVAS_W // 2, 644), True, "center")
-        self._draw_text(s, "每件基础装备可进阶一次 · 买下立即生效 · 对局保持暂停", 15, MUTED, (CANVAS_W // 2, 674), False, "center")
+        self._draw_text(s, "每件基础装备有两个进阶分支 · 只能二选一 · 买下立即生效 · 对局保持暂停", 15, MUTED, (CANVAS_W // 2, 674), False, "center")
+
+    def _draw_shop_branch_overlay(self) -> None:
+        s = self.canvas
+        g = self.game
+        assert g is not None and g.human is not None and self.shop_upgrade_base is not None
+        h = g.human
+        base = GEAR_BY_ID.get(self.shop_upgrade_base)
+        branches = GEAR_UPGRADES.get(self.shop_upgrade_base)
+        if base is None or branches is None:
+            return
+        shade = pygame.Surface((CANVAS_W, CANVAS_H), pygame.SRCALPHA)
+        shade.fill((3, 9, 14, 238))
+        s.blit(shade, (0, 0))
+        panel = pygame.Rect(54, 24, 852, 672)
+        self._panel(s, panel, fill="#08141D", outline=LINE_BRIGHT, radius=24, width=2)
+        self._draw_text(s, "选择进阶分支", 38, GOLD_LIGHT, (CANVAS_W // 2, 58), True, "center")
+        self._draw_text(
+            s,
+            f"{base['name']} → 二选一 · 金币 {int(h.gold)} · 确认后原地替换为所选分支",
+            18,
+            MUTED,
+            (CANVAS_W // 2, 99),
+            False,
+            "center",
+        )
+        for i, (branch, rect) in enumerate(zip(branches, self._shop_branch_rects())):
+            selected = i == self.shop_upgrade_choice
+            affordable = h.gold + 1e-6 >= branch["cost"]
+            edge = GOLD if selected else LINE_BRIGHT
+            self._panel(s, rect, fill="#1A3140" if selected else PANEL, outline=edge, radius=18, width=3 if selected else 2)
+            self._draw_text(
+                s, "方案 A" if i == 0 else "方案 B", 18,
+                GOLD_LIGHT if selected else MUTED, (rect.x + 22, rect.y + 18), True,
+            )
+            self._draw_text(
+                s, f"{base['glyph']} → {branch['glyph']}", 16, MUTED,
+                (rect.right - 22, rect.y + 20), False, "topright",
+            )
+            gx, gy = rect.x + 64, rect.y + 102
+            pygame.draw.circle(s, rgb("#0B1923"), (gx, gy), 36)
+            pygame.draw.circle(s, rgb(branch["color"]), (gx, gy), 36, 3)
+            self._draw_text(s, branch["glyph"], 32, branch["color"], (gx, gy), True, "center")
+            self._draw_text(s, branch["name"], 33, TEXT, (rect.x + 118, rect.y + 60), True)
+            self._draw_text(s, f"由「{base['name']}」进阶", 15, MUTED, (rect.x + 120, rect.y + 108), False)
+            y = rect.y + 166
+            for row in _wrap_text(branch["desc"], self.F(23), rect.w - 52):
+                self._draw_text(s, row, 23, "#D6E7F1", (rect.x + 26, y), False)
+                y += 31
+            self._draw_text(
+                s, f"{branch['cost']} 金", 24,
+                GOLD_LIGHT if affordable else "#B68D78", (rect.x + 26, rect.y + 244), True,
+            )
+            if not affordable:
+                short = int(branch["cost"] - h.gold + 0.999)
+                self._draw_text(s, f"还差 {short} 金", 16, "#B68D78", (rect.right - 24, rect.y + 251), False, "topright")
+            if selected:
+                self._draw_text(s, "A 确认进阶", 17, GOLD_LIGHT if affordable else MUTED, (rect.x + 26, rect.y + 292), True)
+            else:
+                self._draw_text(s, "按方向键切换并比较两种路线", 15, MUTED, (rect.x + 26, rect.y + 294), False)
+        self._draw_text(s, "←／→ 或十字键切换 · A 确认进阶 · B 返回装备列表", 18, GOLD_LIGHT, (CANVAS_W // 2, 602), True, "center")
+        self._draw_text(s, "确认后消耗金币并替换原基础装备；同一件装备只能选择一种分支，不可更改", 15, MUTED, (CANVAS_W // 2, 636), False, "center")
 
     def _draw_upgrade_overlay(self) -> None:
         s = self.canvas

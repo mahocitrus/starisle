@@ -777,6 +777,42 @@ class GearUpgradeTests(unittest.TestCase):
         self.assertEqual(len(bot.items), 6)
         self.assertTrue(all(item.endswith("_plus") for item in bot.items), bot.items)
 
+    def test_each_base_item_has_two_distinct_branches(self):
+        self.assertEqual(set(GEAR_UPGRADES), {gear["id"] for gear in GEAR})
+        seen: set[str] = set()
+        for base, branches in GEAR_UPGRADES.items():
+            self.assertEqual(len(branches), 2, base)
+            self.assertNotEqual(branches[0]["id"], branches[1]["id"])
+            self.assertNotEqual(branches[0]["desc"], branches[1]["desc"])
+            for branch in branches:
+                self.assertEqual(branch["base"], base)
+                self.assertIn(branch["id"], GEAR_BY_ID)
+                self.assertNotIn(branch["id"], seen)
+                self.assertGreater(branch["cost"], 0)
+                seen.add(branch["id"])
+        # Bot choices are deterministic but spread across slots and roles.
+        g = new_game(blue=("lan", "zheng", "pan"), human_slot=0)
+        self.assertEqual({g._bot_upgrade_choice(bot, "edge") for bot in g.blue_heroes}, {0, 1})
+
+    def test_second_branch_trades_raw_power_for_utility_and_is_exclusive(self):
+        g = new_game(blue=("lan", "zheng", "pan"), human_slot=0)
+        h = g.human
+        h.gold = 100000.0
+        self.assertTrue(g.buy_gear(h, "edge"))
+        self.assertTrue(g.buy_gear(h, "echo"))
+        old_attack = h.attack_damage
+        old_speed = h.move_speed
+        self.assertTrue(g.upgrade_gear(h, "edge", 1))
+        self.assertEqual(h.items, ["edge_vamp_plus", "echo"])
+        self.assertAlmostEqual(h.attack_damage, old_attack + (20.0 - 14.0))
+        self.assertAlmostEqual(h.gear_vamp, 0.06)
+        self.assertFalse(g.upgrade_gear(h, "edge", 0))
+        self.assertFalse(g.upgrade_gear(h, "edge", 2))
+        self.assertTrue(g.upgrade_gear(h, "echo", 1))
+        self.assertEqual(h.items, ["edge_vamp_plus", "echo_swift_plus"])
+        self.assertAlmostEqual(h.gear_cdr, 0.12)
+        self.assertAlmostEqual(h.move_speed, old_speed * 1.06)
+
 
 class AnnouncementTests(unittest.TestCase):
     def test_hero_kill_sets_center_announcement(self):
