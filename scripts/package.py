@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Build the Gizlet OS package for the Python shared runner.
+"""Build the Gizlet OS and browser-playable packages.
 
-The package is ``dist/<id>-<version>-<target>-<tier>.gzl``: a deterministic ZIP
+The Gizlet OS package (``aarch64-unknown-linux-gnu``) is a deterministic ZIP
 with ``manifest.json`` (Schema 3), ``CHECKSUMS`` and the app files at the
-archive root. The runtime source, assets, license notices, the embedded icon
-and the Store metadata referenced by ``gizlet.toml`` are shipped; caches,
-tests, design material, scripts and the virtualenv never enter the archive.
+archive root for the Python shared runner.  The web package
+(``wasm32-unknown-emscripten``) packs the Pyodide tree written by
+``scripts/build_web.py`` in ``dist/web``.  Both embed the Store icon and use
+the same Schema 3 manifest conventions; caches, tests, design material,
+scripts and the virtualenv never enter either archive.
 
 Only the standard library is used (Python 3.11+ for ``tomllib``). Run it from
 anywhere:
@@ -30,8 +32,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 GIZLET_OS_TARGET = "aarch64-unknown-linux-gnu"
+WEB_TARGET = "wasm32-unknown-emscripten"
 PYTHON_RUNNER = "github.com/gizlet/runtime-python"
 ENTRY = "main.py"
+WEB_ENTRY = "index.html"
 
 # Source trees the game reads at runtime. Everything below them is shipped
 # except Python/tool caches and OS metadata junk.
@@ -128,26 +132,51 @@ def load_project(root: Path) -> dict:
         raise PackagingError(f"gizlet.toml does not parse: {error}") from None
 
 
-def select_packages(spec: dict) -> tuple[list[dict], list[str]]:
-    """Return the Gizlet OS packages to build and human-readable notes."""
+def select_packages(spec: dict, requested: list[str] | None = None) -> tuple[list[dict], list[str]]:
+    """Return the packages to build and human-readable notes.
+
+    With no targets, build the Gizlet OS package as before.  ``all`` or the
+    target argument builds the supported packages that gizlet.toml declares.
+    """
     packages = spec.get("packages")
     if not isinstance(packages, list) or not packages:
         raise PackagingError("gizlet.toml declares no [[packages]]")
+    supported = {GIZLET_OS_TARGET, WEB_TARGET}
+    declared_targets = {package.get("target") for package in packages if isinstance(package, dict)}
+    if requested:
+        wanted = None if "all" in requested else set(requested)
+        if wanted is not None:
+            unknown = wanted - supported
+            if unknown:
+                raise PackagingError(
+                    f"unsupported target(s): {', '.join(sorted(unknown))}; this packager builds "
+                    f"{GIZLET_OS_TARGET} and {WEB_TARGET}"
+                )
+            missing = wanted - declared_targets
+            if missing:
+                raise PackagingError(
+                    f"gizlet.toml declares no [[packages]] entry for target {', '.join(sorted(missing))}"
+                )
+    else:
+        wanted = {GIZLET_OS_TARGET}
     selected: list[dict] = []
     notes: list[str] = []
     for index, package in enumerate(packages):
         if not isinstance(package, dict):
             raise PackagingError(f"packages[{index}] is not a table")
         target = package.get("target")
-        if target == GIZLET_OS_TARGET:
+        if wanted is None or target in wanted:
+            if target not in supported:
+                notes.append(
+                    f"skipping package {target!r}: this packager builds {GIZLET_OS_TARGET} and {WEB_TARGET}"
+                )
+                continue
             selected.append(package)
         else:
-            notes.append(
-                f"skipping package {target!r} (tier {package.get('tier')!r}): this packager only builds "
-                f"{GIZLET_OS_TARGET} for the Python shared runner"
-            )
+            if requested and "all" in requested:
+                notes.append(f"skipping package {target!r}: unsupported by this packager")
     if not selected:
-        raise PackagingError(f"gizlet.toml declares no {GIZLET_OS_TARGET} package to build")
+        raise PackagingError("gizlet.toml declares no package for the requested target(s)")
     pairs = [(p.get("target"), p.get("tier")) for p in selected]
     if len(set(pairs)) != len(pairs):
         raise PackagingError("gizlet.toml declares the same target and tier more than once")
@@ -181,20 +210,30 @@ def check_manifest_inputs(spec: dict) -> list[str]:
 def check_package_inputs(package: dict) -> list[str]:
     issues: list[str] = []
     target, tier = package.get("target"), package.get("tier")
-    if target != GIZLET_OS_TARGET:
-        issues.append(f"package target {target!r} is not {GIZLET_OS_TARGET}")
-    if tier not in ("lite", "full"):
-        issues.append(f"package tier {tier!r} must be 'lite' or 'full'")
-    if package.get("runner") != PYTHON_RUNNER:
-        issues.append(f"package runner must be {PYTHON_RUNNER!r}, got {package.get('runner')!r}")
-    if package.get("entry") != ENTRY:
-        issues.append(f"package entry must be {ENTRY!r} for this packager, got {package.get('entry')!r}")
-    for field in UNSUPPORTED_PACKAGE_FIELDS:
-        if field in package:
-            issues.append(f"package.{field} is not supported by this packager")
-    for field in ("runtimes", "args"):
-        if field in package and not isinstance(package[field], list):
-            issues.append(f"package.{field} must be a list")
+    if target == GIZLET_OS_TARGET:
+        if tier not in ("lite", "full"):
+            issues.append(f"package tier {tier!r} must be 'lite' or 'full'")
+        if package.get("runner") != PYTHON_RUNNER:
+            issues.append(f"package runner must be {PYTHON_RUNNER!r}, got {package.get('runner')!r}")
+        if package.get("entry") != ENTRY:
+            issues.append(f"package entry must be {ENTRY!r} for this packager, got {package.get('entry')!r}")
+        for field in UNSUPPORTED_PACKAGE_FIELDS:
+            if field in package:
+                issues.append(f"package.{field} is not supported by this packager")
+        for field in ("runtimes", "args"):
+            if field in package and not isinstance(package[field], list):
+                issues.append(f"package.{field} must be a list")
+    elif target == WEB_TARGET:
+        if tier != "full":
+            issues.append("the browser package tier must be 'full'")
+        if package.get("entry") != WEB_ENTRY:
+            issues.append(f"browser package entry must be {WEB_ENTRY!r}, got {package.get('entry')!r}")
+        for field in ("runner", "runtimes", "args", "payload", "mount_names", "rootfs", "assets",
+                      "settings", "capabilities"):
+            if field in package:
+                issues.append(f"browser package does not support package.{field}")
+    else:
+        issues.append(f"package target {target!r} is not {GIZLET_OS_TARGET} or {WEB_TARGET}")
     return issues
 
 
@@ -358,6 +397,63 @@ def collect_payload(
     return payload, icon_arcname, issues
 
 
+def collect_web_payload(
+    root: Path, spec: dict, listing: dict[str, Path]
+) -> tuple[dict[str, Path], str, list[str]]:
+    """Collect the built Pyodide tree from ``dist/web`` for the browser package."""
+    payload: dict[str, Path] = {}
+    seen: dict[str, str] = {}
+    issues: list[str] = []
+    web_root = root / "dist" / "web"
+    icon_source = listing.get("icon")
+    icon_arcname = "icon" + icon_source.suffix.lower() if icon_source is not None else ""
+
+    def add(arcname: str, source: Path) -> None:
+        add_payload(payload, seen, arcname, source, issues)
+
+    if not web_root.is_dir():
+        issues.append("dist/web is missing; build the browser game with ./scripts/dev.sh web first")
+        return payload, icon_arcname, issues
+    entry_path = web_root / WEB_ENTRY
+    if not entry_path.is_file():
+        issues.append(f"dist/web/{WEB_ENTRY} is missing; build the browser game with ./scripts/dev.sh web first")
+    elif entry_path.is_symlink():
+        issues.append(f"refusing symbolic link {WEB_ENTRY} in the browser package")
+    else:
+        add(WEB_ENTRY, entry_path)
+
+    for dirpath, dirnames, filenames in os.walk(web_root, followlinks=False):
+        current = Path(dirpath)
+        kept: list[str] = []
+        for name in sorted(dirnames):
+            child = current / name
+            if name in SKIP_DIR_NAMES:
+                continue
+            if child.is_symlink():
+                issues.append(f"refusing symbolic link {child.relative_to(web_root).as_posix()!r} in the browser package")
+                continue
+            kept.append(name)
+        dirnames[:] = kept
+        for name in sorted(filenames):
+            child = current / name
+            if name in SKIP_FILE_NAMES or child.suffix.lower() in SKIP_FILE_SUFFIXES:
+                continue
+            relative = child.relative_to(web_root).as_posix()
+            if relative == WEB_ENTRY:
+                continue
+            if child.is_symlink():
+                issues.append(f"refusing symbolic link {relative!r} in the browser package")
+                continue
+            if not child.is_file():
+                issues.append(f"refusing non-regular file {relative!r} in the browser package")
+                continue
+            add(relative, child)
+
+    if icon_source is not None:
+        add(icon_arcname, icon_source)
+    return payload, icon_arcname, issues
+
+
 # ---------------------------------------------------------------------------
 # manifest, CHECKSUMS and ZIP
 
@@ -427,9 +523,9 @@ def build_archive(
 # command line
 
 
-def build(root: Path, dist: Path) -> list[tuple[Path, int, str]]:
+def build(root: Path, dist: Path, requested: list[str] | None = None) -> list[tuple[Path, int, str]]:
     spec = load_project(root)
-    packages, notes = select_packages(spec)
+    packages, notes = select_packages(spec, requested)
     for note in notes:
         print(f"note: {note}", file=sys.stderr)
 
@@ -444,7 +540,10 @@ def build(root: Path, dist: Path) -> list[tuple[Path, int, str]]:
         package_issues = check_package_inputs(package)
         if package_issues:
             raise PackagingError("\n".join(f"  - {issue}" for issue in package_issues))
-        payload, icon_arcname, payload_issues = collect_payload(root, spec, listing)
+        if package.get("target") == WEB_TARGET:
+            payload, icon_arcname, payload_issues = collect_web_payload(root, spec, listing)
+        else:
+            payload, icon_arcname, payload_issues = collect_payload(root, spec, listing)
         if payload_issues:
             raise PackagingError("\n".join(f"  - {issue}" for issue in payload_issues))
         if not icon_arcname:
@@ -473,11 +572,17 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="output directory (default: <root>/dist)",
     )
+    parser.add_argument(
+        "targets",
+        nargs="*",
+        metavar="TARGET",
+        help="optional package target(s) or 'all'; no target builds the Gizlet OS package as before",
+    )
     args = parser.parse_args(argv)
     root = args.root.resolve()
     dist = args.dist.resolve() if args.dist is not None else root / "dist"
     try:
-        built = build(root, dist)
+        built = build(root, dist, args.targets or None)
     except PackagingError as error:
         print("error: could not build the .gzl package:", file=sys.stderr)
         print(error, file=sys.stderr)

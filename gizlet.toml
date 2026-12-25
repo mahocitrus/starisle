@@ -1,11 +1,11 @@
 id = "io.github.mahocitrus.xianting"
 name = "Xianting"
-version = "0.1.0"
+version = "0.2.0"
 kind = "app"
 category = "game"
 platform = "native"
 subcategories = ["strategy"]
-description = "A compact 3v3 bot-match MOBA on two lanes around a resonant central jungle. Draft ten original heroes, grow three skills, contest two bosses, and break the enemy core within fifteen minutes."
+description = "A compact 3v3 bot-match MOBA on two lanes around a resonant central jungle. Play ten original heroes in your browser or on Gizlet OS, grow three skills, contest two bosses, and break the enemy core within fifteen minutes."
 color = "#1B3A46"
 license = "MIT"
 runtime = 1
@@ -23,7 +23,7 @@ screenshots = [
 zh-CN = "弦庭"
 
 [descriptions]
-zh-CN = "操控一名弦庭英雄，与两名机器人队友并肩，在双线兵线与中央野区之间作战；禁用和选择十名原创英雄，升级三个技能并争夺两轮 Boss，在十五分钟内摧毁敌方核心。"
+zh-CN = "操控一名弦庭英雄，与两名机器人队友并肩，在双线兵线与中央野区之间作战；禁用和选择十名原创英雄，升级三个技能并争夺两轮 Boss，在十五分钟内摧毁敌方核心。现在可以直接在浏览器试玩，也支持 Gizlet OS。"
 
 [about]
 en = "store/about.en.md"
@@ -64,3 +64,8 @@ target = "aarch64-unknown-linux-gnu"
 tier = "lite"
 runner = "github.com/gizlet/runtime-python"
 entry = "main.py"
+
+[[packages]]
+target = "wasm32-unknown-emscripten"
+tier = "full"
+entry = "index.html"

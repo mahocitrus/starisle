@@ -1,14 +1,20 @@
 # 弦庭
 
-一个为 Gizlet OS 掌机设计的原创 3v3 单机机器人对战 MOBA 原型。玩家控制一名英雄，与两名机器人队友一起对抗三名机器人。
+一个原创的 3v3 单机机器人对战 MOBA 原型。玩家控制一名英雄，与两名机器人队友一起对抗三名机器人；十五分钟一局，双线、中央野区、两轮 Boss、门塔与核心。
 
-当前版本：**v0.1 可玩原型**。目标是把已确定的核心效果跑通：双线旋转对称地图、中央野区与 Boss、门塔与核心、个人经验与三点技能升级、十名英雄的基础技能和简单机器人。
+当前版本：**v0.2.0**，在 v0.1 可玩原型的基础上新增浏览器版。v0.1.0 已上线；v0.2.0 的发布状态以 GitHub Actions 和 Gizlet Store 的实际验证结果为准。
 
-## 首版发布路线
+## 两种运行方式
 
-已选定的首次发布路线是 **GitHub**（2026-12-25 用户确认）：私有仓库 `mahocitrus/xianting`，通过仓库内的 [Store CI 工作流](.github/workflows/store-ci.yml) 发布。推送到 `main` 会发布开发版；在 `main` 的历史提交上推送 `v0.1.0` 标签会发布稳定版。仓库是私有的，首次发布前需要仓库所有者给 Gizlet GitHub App 授权该仓库。
+- **Gizlet OS 原生版**：`aarch64-unknown-linux-gnu` 包，使用 `github.com/gizlet/runtime-python` 共享运行时。
+- **浏览器版**：`wasm32-unknown-emscripten` 包。v0.2.0 的网页包随版本发布后，在 gizlet.io 的《弦庭》页面选择 **Play online** 即可在浏览器中游玩；发布前可在本地构建中试玩。Play online 是浏览器启动入口，仍然是离线单机机器人对战，不是联机模式。
+- 单独打开网页构建（`dist/web/index.html`）时会显示 Gizlet 掌机外壳；在 gizlet.io 的 player 中只显示画面，由宿主提供外壳和输入。
 
-当前提交已经通过项目检查和本地打包；发布状态以 GitHub Actions 和 Gizlet Store 的实际验证结果为准。
+## 发布路线
+
+发布路线是 **GitHub**（2026-12-25 用户确认）：私有仓库 `mahocitrus/xianting`，通过仓库内的 [Store CI 工作流](.github/workflows/store-ci.yml) 发布。推送到 `main` 会发布开发版；在 `main` 的历史提交上推送与版本一致的标签（例如 `v0.2.0`）会发布稳定版。仓库是私有的，Store 验证依赖仓库所有者给 Gizlet GitHub App 的授权。
+
+CI 分别构建 Gizlet OS 与网页包：`package-web` 作业构建 `dist/web`、运行浏览器测试并打包网页 `.gzl`，再由汇合作业一起上传。发布结果以 GitHub Actions 和 Gizlet Store 的实际验证为准。
 
 ## 已确定的设计目标
 
@@ -22,22 +28,31 @@
 
 设计资料位于 [design](design/)；完整英雄表和地图见其中的 Markdown 与 PNG 文件。
 
-## 当前原型的简化
+## 当前原型的简化（v0.1 延续到 v0.2）
 
-这是“跑通效果”的第一版，下列内容相对设计稿做了简化，后续再替换：
+浏览器版不改变下列玩法简化：
 
 - 英雄升级树先采用共享的三阶二选一模板，尚未逐项接入设计稿里的 180 个专属升级效果。
 - 每处小野点先简化为一个野怪群单位。
-- 首版没有音效、联机、账号、匹配和存档界面。
+- 没有音效、联机、账号、匹配和存档界面；两个平台都没有存档。Play online 只是网页启动入口。
 - 地图使用 2D 矢量绘制；角色采用色块、单字徽记与血条，还不是最终角色美术。
 
-## 运行环境
+## 浏览器版架构
 
-- Python 3.11 或以上。
-- pygame-ce 2.5.8（Gizlet OS 的 `github.com/gizlet/runtime-python` 共享运行时为 CPython 3.11.18）。
-- 本机：`.venv/Scripts/python.exe scripts/dev.py run`（Windows）。
-- Gizlet OS：使用 `github.com/gizlet/runtime-python` 共享运行时；无浏览器包，因为该运行时只面向 Gizlet OS。
-- 重新生成 Store 插画/封面需要 Pillow 13（仅构建时使用；运行时不需要）。
+浏览器版没有第二套游戏实现。`web/game.js` 载入 Pyodide 0.29.3（CPython 3.13 的 WebAssembly 构建）及 Pyodide 的 pygame-ce 2.5.6.dev2 wheel，把 `src/`、`assets/` 读入浏览器的内存文件系统（MEMFS），再用 `requestAnimationFrame` 调用 `src/web_main.py`。`web_main.py` 驱动与原生入口相同的 `App`、对局模拟和渲染器；`game.js` 只负责引擎加载、画面尺寸同步和帧循环。
+
+- **输入**：浏览器版只从 `gizlet-input` 读取控制。独立页面用 `guest()`/`poll()` 读取键盘、手柄和屏幕按键；在 gizlet.io 的 Play online 中，沙箱化的跨域 player frame 通过宿主 `connectFrame` 接收同一套逻辑按钮与左摇杆。独立页面显示适配过的 Gizlet 掌机外壳；player 中只显示画面。
+- **无自有存储**：游戏没有存档，不读写 `localStorage` 或自己的存储。对局进行中若 `guest().active()` 为 false（player 不再处于活动状态），游戏会自动打开暂停界面；手动 Start 暂停／继续仍然保留。
+- **沙箱与本地运行**：网页包运行在 Gizlet player 的沙箱 CSP 下，player 允许 Pyodide 所需的 eval/wasm；运行时只加载自己的包文件和 `/sdk/input/1.js`，不访问 CDN。
+- **固定版本**：Pyodide 运行时和 pygame-ce wheel 由 `scripts/build_web.py` 按 SHA-256 校验后下载到被忽略的 `build/web-vendor/`，再复制到 `dist/web/vendor/pyodide/` 随包分发。`gizlet-input` 的固定版本文件也按 SHA-256 校验，供本地测试服务器在 `/sdk/input/` 提供，不放进 `dist/web`。
+- **产物**：`scripts/build_web.py` 生成 `dist/web/`，包含网页外壳、`game/` 下的 Python 源码与资源、`vendor/pyodide/`、`game_files.json`、`build-info.json` 和许可证；`scripts/package.py` 再把它打成 `wasm32-unknown-emscripten` 的 `.gzl`。本地网页树约 30.4 MiB。原生 `.gzl` 不包含 `web/` 或浏览器运行时；网页包的树来自 `dist/web`。
+
+## 运行环境与依赖
+
+- **Gizlet OS 原生包**：`github.com/gizlet/runtime-python` 共享运行时，CPython 3.11.18 + pygame-ce 2.5.8；这部分维持 v0.1 的配置。
+- **浏览器包**：Pyodide 0.29.3（CPython 3.13 WebAssembly）+ Pyodide 的 pygame-ce 2.5.6.dev2 浏览器 wheel；浏览器用户不需要安装 Python。
+- **本地开发和测试**：Python 3.11+、pygame-ce 2.5.8（见 `requirements-dev.txt`）。`test-web` 需要 Playwright，首次使用还要安装 Chromium（`python -m playwright install chromium`）。重新生成 Store 图片需要 Pillow 13。Playwright 和 Pillow 都只用于开发和构建，不进入 `.gzl`。
+- **构建时下载**：Pyodide 运行时、pygame-ce wasm wheel 和 gizlet-input 文件由构建脚本按 SHA-256 校验并缓存；`dist/web` 已内置所需的 Pyodide 与 wheel，运行时不联网下载它们。
 
 ## 开发命令
 
@@ -45,52 +60,74 @@
 # Linux / macOS / Gizlet OS
 ./scripts/dev.sh test
 ./scripts/dev.sh run
-./scripts/dev.sh package
+./scripts/dev.sh web
+./scripts/dev.sh test-web
+./scripts/dev.sh check
+./scripts/dev.sh package                                # 仅 Gizlet OS
+./scripts/dev.sh package wasm32-unknown-emscripten      # 仅网页包
+./scripts/dev.sh package all                            # 两个都构建
 
 # Windows PowerShell
 .\.venv\Scripts\python.exe scripts\dev.py test
 .\.venv\Scripts\python.exe scripts\dev.py run
+.\.venv\Scripts\python.exe scripts\dev.py web
+.\.venv\Scripts\python.exe scripts\dev.py test-web
+.\.venv\Scripts\python.exe scripts\dev.py check
 .\.venv\Scripts\python.exe scripts\dev.py package
+.\.venv\Scripts\python.exe scripts\dev.py package wasm32-unknown-emscripten
+.\.venv\Scripts\python.exe scripts\dev.py package all
 ```
 
-- `run`：启动 pygame 窗口。
-- `test`：运行无需显示器的自动化测试。
-- `package`：生成 `dist/` 下的 Gizlet `.gzl` 包。
-- `check`：运行 Gizlet 项目的 `check-project.py` 检查。
+- `run`：启动原生 pygame 窗口。
+- `test`：运行无需显示器的单元测试。
+- `web`：构建 `dist/web/index.html` 及整个网页树（首次会下载并校验固定版本的 Pyodide 等文件）。
+- `test-web`：在已构建 `dist/web` 后运行 Playwright 浏览器试玩：独立页面与沙箱化跨域 frame 各一项，截图写入 `dist/test-web/`。
+- `check`：运行 Gizlet 的 `check-project.py` 检查。
+- `package`：不带目标时与以前一样只构建 Gizlet OS 包；`package wasm32-unknown-emscripten` 需要先有 `dist/web`，生成网页 `.gzl`；`package all` 构建两个目标。
 
 ## 操作
 
-| Gizlet 控制 | 键盘默认 | 作用 |
-|---|---|---|
-| D-pad / 左摇杆 | 方向键 / WASD | 移动；菜单选择 |
-| A | 空格 / K | 确认；普攻 |
-| B | J | 返回；技能 1 |
-| X | I | 技能 2 |
-| Y | U | 技能 3 |
-| Start | Esc / P | 暂停／继续；暂停时可选择返回标题 |
+| Gizlet 控制 | 原生／本机键盘默认 | 网页键盘默认（gizlet-input） | 作用 |
+|---|---|---|---|
+| D-pad / 左摇杆 | 方向键 / WASD | 方向键 / WASD | 移动；菜单选择 |
+| A | 空格 / Enter / K | 空格 / Enter / K | 确认；普攻 |
+| B | J / Backspace | Backspace / J | 返回；技能 1 |
+| X | I | I | 技能 2 |
+| Y | U | U | 技能 3 |
+| Start | Esc / P | P | 暂停／继续；暂停时可选择返回标题 |
 
-手柄使用同一逻辑映射；`GIZLET_SWAP_AB=1` 时 A/B 交换。技能不需要方向输入，均由最大生命值索敌自动选择目标。
+原生手柄使用同一逻辑映射；原生版在 `GIZLET_SWAP_AB=1` 时交换手柄的 A/B。网页版的按键映射由 gizlet-input 和玩家宿主管理；Esc 与 Tab 是浏览器保留键，网页默认不把它们映射为 Start。技能不需要方向输入，均由最大生命值索敌自动选择目标。
 
 ## 验证
 
 ```powershell
 .\.venv\Scripts\python.exe scripts\dev.py test
+.\.venv\Scripts\python.exe scripts\dev.py web
+.\.venv\Scripts\python.exe scripts\dev.py test-web
 .\.venv\Scripts\python.exe scripts\dev.py check
-.\.venv\Scripts\python.exe scripts\dev.py package
+.\.venv\Scripts\python.exe scripts\dev.py package all
 ```
 
-`test` 当前包含 34 个测试：BP 顺序、最大生命值索敌与平手规则、双塔保护核心、15:00 结算、经验与升级、Boss 替换/加点、野点重生、全部 30 个基础技能、玩家输入路径、整场机器人对局和多个无显示器 UI 流程。`capture_store.py` 用实际渲染器生成 1024×768 的 Store 截图。
+- `test` 是无显示器的 unittest，覆盖 BP 顺序、最大生命值索敌与平手规则、双塔保护核心、15:00 结算、经验与升级、Boss 替换/加点、野点重生、全部 30 个基础技能、玩家与网页逻辑输入、整场机器人对局和无显示器 UI 流程。测试数量随开发变化，以命令输出为准。
+- `test-web` 先用 `web` 构建，再用 Playwright 跑两项浏览器测试：独立页面（真实键盘、屏幕按键、暂停/结算与视口变化）和沙箱化跨域 iframe（宿主 `connectFrame` 输入）。测试从真实菜单输入进入对局，并用测试专用的 `test_finish` 直接结算以避开等待完整对局。本地开发记录显示两项均通过。
+- `check` 运行 Gizlet 项目检查；`package all` 同时验证两个打包目标。发布前应重新运行这些命令，失败或结果以本地输出和 CI 为准。
+
+`scripts/capture_store.py` 用实际渲染器生成 1024×768 的 Store 截图。
 
 ## 目录
 
-- `main.py`：游戏入口。
-- `src/`：模拟、英雄数据、机器人、界面和渲染。
+- `main.py`：原生游戏入口。
+- `src/`：对局模拟、英雄数据、机器人、界面和渲染；`src/web_main.py` 是浏览器帧入口，复用同一个 `App`。
 - `assets/fonts/`：随包分发的 Noto Sans SC 字体及 OFL 许可证。
-- `scripts/`：开发、打包和关卡数据工具。
+- `web/`：浏览器外壳（`index.html`、`handheld.css`、`handheld.js`）、Pyodide 桥接（`game.js`）、许可证和贡献者技术地图（`web/README.md`，不是玩家向 gzl 文档）。
+- `scripts/`：开发、打包、Store 截图和网页构建/浏览器测试工具。
 - `store/`：Gizlet Store 上架文字与图片。
 - `tests/`：无显示器自动化测试。
 - `design/`：已确认的设计稿与地图蓝图。
+- `build/web-vendor/`：被忽略的构建缓存，不提交；`dist/` 也是被忽略的构建产物。
 
 ## 许可
 
-项目代码使用 MIT License，见 [LICENSE](LICENSE)。随包字体为 Noto Sans SC，使用 SIL Open Font License 1.1，见 [assets/fonts/OFL.txt](assets/fonts/OFL.txt)。其余图形由项目自身绘制；详见之后补充的 [ASSETS.md](ASSETS.md)。
+项目代码使用 MIT License，见 [LICENSE](LICENSE)。随包字体为 Noto Sans SC，使用 SIL Open Font License 1.1，见 [assets/fonts/OFL.txt](assets/fonts/OFL.txt)。其余图形由项目自身绘制；详细来源与许可见 [ASSETS.md](ASSETS.md)。
+
+浏览器发行树额外包含第三方组件：Pyodide（MPL-2.0）、pygame-ce 浏览器 wheel（LGPL-2.1）、改编自 Gizlet MIT 手持外壳模板的外壳文件，以及 gizlet-input 的 MIT 许可证文本。许可证文本位于 `web/licenses/`，由网页构建和网页 `.gzl` 随树分发。

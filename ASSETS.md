@@ -1,12 +1,13 @@
 # Assets and credits
 
-All game code is original work for this project, licensed under MIT.
+All game code in this repository is original work for this project and licensed under MIT, except for the adapted third-party browser shell and the third-party browser runtime described below. Third-party license texts for the web distribution are kept in `web/licenses/` and copied into `dist/web` by the web build.
 
 ## Fonts
 
 - **Noto Sans SC** — variable font, `assets/fonts/NotoSansSC-Variable.ttf`.
   - Source: <https://github.com/google/fonts/tree/main/ofl/notosanssc>
   - License: SIL Open Font License 1.1 — see `assets/fonts/OFL.txt`.
+  - The web build copies the same font and its license into `dist/web/game/assets/fonts/`; a copy of the license also lives in `web/licenses/NotoSansSC-OFL.txt`.
 
 ## Project art
 
@@ -22,6 +23,40 @@ All game code is original work for this project, licensed under MIT.
 
 Generation methods, hashes and review notes are in `store/ART_NOTES.md`. Pillow is only a build-time tool for these images; the game runtime does not import it. The icon and cover use the same Noto Sans SC font, under its OFL license, for their glyphs.
 
-No third-party game art, music, sound effects, or code libraries are bundled beyond pygame-ce (LGPL-2.1-or-later with its own notices) and Python's standard library.
+## Browser distribution
 
-Development-only tooling not shipped in the `.gzl`: the pinned Gizlet project checker under `scripts/vendor/` comes from `gizlet/skill` under the MIT License (upstream license text included there).
+The browser game is built into the separate `dist/web` tree and packed as `wasm32-unknown-emscripten`. The Gizlet OS `.gzl` does not contain `web/` or the browser runtime. `scripts/build_web.py` copies `web/` (including its licenses), `src/`, `assets/`, `LICENSE` and this file into `dist/web`.
+
+### Shell and bridge
+
+- `web/index.html`, `web/handheld.css`, `web/handheld.js` — adapted for Xianting from the Gizlet handheld shell template in `gizlet/skill` (MIT). The project changed the branding, Chinese labels, viewport/canvas sizing and the wiring to the game and gizlet-input. The MIT text is in `web/licenses/gizlet-skill-LICENSE.txt`.
+- `web/game.js` and `src/web_main.py` — original project code (MIT). `game.js` loads the pinned Pyodide runtime, copies the same Python game source and assets into the browser's MEMFS and drives `web_main.py` from `requestAnimationFrame`; `web_main.py` exposes the shared `App` to that frame loop.
+- On its own page the shell draws the Gizlet handheld case and its on-screen buttons; inside gizlet.io's player the host draws the case and supplies input through `connectFrame`.
+
+### gizlet-input
+
+- Browser controls come only from the `gizlet-input` device-input web module, loaded by the host or test server as `/sdk/input/1.js` (the 2.1.0 module files). Its code is not bundled in `dist/web`.
+- Source: the gizlet-input / `gizlet/device-input` web module. License: MIT; text in `web/licenses/gizlet-input-LICENSE.txt`.
+- `scripts/build_web.py` pins the SDK files by SHA-256 for the local test server; they are not fetched from the network at game runtime.
+
+### Pinned browser engine
+
+- **Pyodide 0.29.3** — CPython 3.13 WebAssembly runtime. Files in `dist/web/vendor/pyodide/`: `pyodide.mjs`, `pyodide.asm.js`, `pyodide.asm.wasm`, `python_stdlib.zip`, `pyodide-lock.json`. Fetched at build time from `https://cdn.jsdelivr.net/pyodide/v0.29.3/full/` and verified against the SHA-256 constants in `scripts/build_web.py`; cached under the ignored `build/web-vendor/pyodide/0.29.3/`. Upstream source: <https://github.com/pyodide/pyodide>. License: MPL-2.0; text in `web/licenses/pyodide-LICENSE.txt`.
+- **pygame-ce 2.5.6.dev2 browser wheel** — `pygame_ce-2.5.6.dev2-cp313-cp313-pyodide_2025_0_wasm32.whl`, fetched at build time from the same pinned Pyodide directory, verified against the SHA-256 in `scripts/build_web.py`, and loaded unmodified by Pyodide from `dist/web/vendor/pyodide/`. Upstream: <https://github.com/pygame-community/pygame-ce> and <https://pyga.me/>. License: LGPL-2.1; see `web/licenses/PYGAME-CE-NOTICE.txt` (including its note on bundled SDL2 and other components) and `web/licenses/GNU-LGPL-2.1.txt`.
+- The built page loads these local copies; there is no CDN or package download at runtime.
+
+### Notices in the web tree
+
+`web/licenses/` holds the license and notice texts for the browser distribution:
+
+- `pyodide-LICENSE.txt` — Pyodide, MPL-2.0.
+- `PYGAME-CE-NOTICE.txt`, `GNU-LGPL-2.1.txt` — pygame-ce browser wheel, LGPL-2.1.
+- `gizlet-input-LICENSE.txt` — gizlet-input, MIT.
+- `gizlet-skill-LICENSE.txt` — Gizlet handheld shell template, MIT.
+- `NotoSansSC-OFL.txt` — Noto Sans SC, SIL OFL-1.1.
+
+The web build copies `web/licenses/` into `dist/web/licenses/` and places the project `LICENSE` and this `ASSETS.md` at the root of `dist/web`. The web `.gzl` packs that tree, so these notices ship with the web package as well as with the standalone web build.
+
+No third-party game art, music, sound effects, or other code libraries are bundled beyond those listed above: pygame-ce for the native runtime, and for the web tree Pyodide plus the pygame-ce wheel.
+
+Development-only tooling not shipped in either `.gzl`: Playwright and Pillow (browser tests and Store artwork), the pinned Gizlet project checker under `scripts/vendor/` (from `gizlet/skill`, MIT; upstream license text included there), and the Pyodide/gizlet-input build caches under the ignored `build/web-vendor/`.

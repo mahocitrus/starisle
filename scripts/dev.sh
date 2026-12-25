@@ -29,6 +29,14 @@ case "${1:-}" in
     shift
     exec "$PY" scripts/dev.py test "$@"
     ;;
+  web)
+    shift
+    exec "$PY" scripts/build_web.py "$@"
+    ;;
+  test-web)
+    shift
+    exec "$PY" scripts/test_web.py "$@"
+    ;;
   package)
     shift
     exec "$PY" scripts/package.py "$@"
@@ -38,7 +46,7 @@ case "${1:-}" in
     exec "$PY" scripts/dev.py check "$@"
     ;;
   *)
-    echo "usage: ./scripts/dev.sh run|build|test|package|check" >&2
+    echo "usage: ./scripts/dev.sh run|build|test|web|test-web|package [TARGET...]|check" >&2
     exit 2
     ;;
 esac

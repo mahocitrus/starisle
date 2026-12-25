@@ -150,6 +150,37 @@ class HeadlessUITests(unittest.TestCase):
         inp2 = app.poll_input(0.016)
         self.assertEqual(inp2.click, (400.0, 300.0))
 
+    def test_web_logical_input_and_inactive_pause(self):
+        app = App(web=True, web_size=(800, 450))
+        # gizlet-input button bits: up/down/left/right = 0..3, A/B/X/Y = 4..7, start = 13.
+        held = app._web_input(1 << 4, 1 << 4, 0.0, 0.0, 0.016)
+        self.assertEqual(held.held, {"A"})
+        self.assertEqual(held.pressed, {"A"})
+        # A quick tap can be released between two frames; pressBits still reports it.
+        quick = app._web_input(0, 1 << 6, 0.0, 0.0, 0.016)
+        self.assertEqual(quick.held, set())
+        self.assertEqual(quick.pressed, {"X"})
+        # Left-stick input is quantised to the eight directions.
+        stick = app._web_input(0, 0, 0.8, 0.1, 0.016)
+        self.assertAlmostEqual(stick.move[0], 1.0)
+        self.assertAlmostEqual(stick.move[1], 0.0)
+        # D-pad tap edges reach menus even when the button is released before the poll.
+        right = app._web_input(0, 1 << 3, 0.0, 0.0, 0.016)
+        self.assertIn("right", right.dirs)
+
+        app.start_game(["pan", "zheng", "che"], ["heng", "ya", "cen"], human_slot=0)
+        app.web_frame(0, 0, 0.0, 0.0, False, 0.016)
+        self.assertTrue(app.pause_open)
+        self.assertEqual(app.game.time, 0.0)
+        # A resumes the normal pause overlay from the default Continue button.
+        app.web_frame(0, 1 << 4, 0.0, 0.0, True, 0.016)
+        self.assertFalse(app.pause_open)
+        before = app.game.time
+        app.web_frame(0, 0, 0.0, 0.0, True, 0.016)
+        self.assertGreater(app.game.time, before)
+        app.resize_web(720, 450)
+        self.assertEqual(app.window.get_size(), (720, 450))
+
 
 if __name__ == "__main__":
     unittest.main()

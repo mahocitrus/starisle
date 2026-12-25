@@ -17,8 +17,8 @@ def _run(args: list[str], env: dict[str, str] | None = None) -> int:
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) < 2 or argv[1] not in {"run", "build", "test", "package", "check"}:
-        print("usage: python scripts/dev.py run|build|test|package|check", file=sys.stderr)
+    if len(argv) < 2 or argv[1] not in {"run", "build", "test", "web", "test-web", "package", "check"}:
+        print("usage: python scripts/dev.py run|build|test|web|test-web|package [TARGET...]|check", file=sys.stderr)
         return 2
     cmd = argv[1]
     py = sys.executable
@@ -31,8 +31,12 @@ def main(argv: list[str]) -> int:
         env.setdefault("SDL_VIDEODRIVER", "dummy")
         env.setdefault("SDL_AUDIODRIVER", "dummy")
         return _run([py, "-m", "unittest", "discover", "-s", "tests", "-v"], env=env)
+    if cmd == "web":
+        return _run([py, "scripts/build_web.py"])
+    if cmd == "test-web":
+        return _run([py, "scripts/test_web.py"])
     if cmd == "package":
-        return _run([py, "scripts/package.py"])
+        return _run([py, "scripts/package.py", *argv[2:]])
     if cmd == "check":
         checker = ROOT / "scripts" / "vendor" / "check-project.py"
         if not checker.exists():

@@ -2,6 +2,8 @@
 
 Welcome to Xianting — a fifteen-minute 3v3 single-player MOBA of twin-lane resonance. Lead one of ten original heroes alongside two bot allies against three bots.
 
+**New in v0.2:** browser play. Open Xianting on gizlet.io and choose **Play online** to play the same offline bot match in your browser; the Gizlet OS version remains available.
+
 ## How a match unfolds
 
 A pick-and-ban draft uses all ten heroes: after alternating bans and picks, choose which of Blue's three drafted heroes to control; bots play the other two.
@@ -35,8 +37,8 @@ Destroy the enemy core to win immediately. At 15:00, compare remaining core HP p
 | X | Skill 2 |
 | Y | Skill 3 |
 
-## v0.1 notes and credits
+## v0.2 notes and credits
 
-Xianting's first playable prototype: offline 3v3 bot matches only, with no online play, accounts, audio, or save interface. Skill upgrades currently use one shared three-tier template for every hero, rather than the planned 180 hero-specific upgrades; the art is 2D vector shapes and single-glyph emblems.
+Xianting remains an offline 3v3 bot-match game: Play online launches the single-player match in your browser, not online multiplayer. There are no accounts, audio, or save interface, and the browser version has no saves either. Skill upgrades still use one shared three-tier template for every hero, rather than the planned 180 hero-specific upgrades; the art is 2D vector shapes and single-glyph emblems.
 
 Game design, code, and art are original project work. The interface font is Noto Sans SC, under the SIL Open Font License 1.1.

@@ -36,6 +36,7 @@ from .geometry import (
     WORLD_W,
     lane_path,
     path_length,
+    quantize8,
 )
 from .heroes import HEROES, HERO_ORDER, ROLE_LABEL
 
@@ -122,14 +123,18 @@ def _wrap_text(text: str, font: pygame.font.Font, max_width: int, max_lines: int
 
 
 class App:
-    def __init__(self) -> None:
-        self.fullscreen = bool(os.environ.get("GIZLET_APP_DIR"))
+    def __init__(self, web: bool = False, web_size: tuple[int, int] | None = None) -> None:
+        self.web = bool(web)
+        self.fullscreen = (not self.web) and bool(os.environ.get("GIZLET_APP_DIR"))
         self.swap_ab = os.environ.get("GIZLET_SWAP_AB", "0") == "1"
         pygame.display.init()
         pygame.font.init()
-        pygame.joystick.init()
+        if not self.web:
+            pygame.joystick.init()
         pygame.display.set_caption("弦庭")
-        if self.fullscreen:
+        if self.web:
+            self.window = pygame.display.set_mode(web_size or (1024, 576))
+        elif self.fullscreen:
             self.window = pygame.display.set_mode((0, 0), pygame.FULLSCREEN)
         else:
             self.window = pygame.display.set_mode((CANVAS_W, CANVAS_H), pygame.RESIZABLE)
@@ -158,7 +163,7 @@ class App:
         self._dir_next_repeat = 0.38
 
         self.joystick: pygame.joystick.Joystick | None = None
-        if pygame.joystick.get_count() > 0:
+        if not self.web and pygame.joystick.get_count() > 0:
             try:
                 self.joystick = pygame.joystick.Joystick(0)
                 self.joystick.init()
@@ -284,10 +289,34 @@ class App:
         surf.blit(img, img.get_rect(center=center))
 
     # ---------------------------------------------------------------- input
+    def _menu_directions(self, qx: float, qy: float, dt: float) -> list[str]:
+        """D-pad / left-stick menu edges with a hold-to-repeat after 0.38 s."""
+        code: str | None = None
+        if abs(qx) + abs(qy) > 1e-6:
+            if abs(qx) >= abs(qy):
+                code = "right" if qx > 0 else "left"
+            else:
+                code = "down" if qy > 0 else "up"
+        dirs: list[str] = []
+        if code != self._prev_dir_code:
+            self._prev_dir_code = code
+            self._dir_hold_time = 0.0
+            self._dir_next_repeat = 0.38
+            if code is not None:
+                dirs.append(code)
+        elif code is not None:
+            self._dir_hold_time += dt
+            if self._dir_hold_time >= self._dir_next_repeat:
+                dirs.append(code)
+                self._dir_next_repeat += 0.14
+        else:
+            self._dir_hold_time = 0.0
+        return dirs
+
     def poll_input(self, dt: float) -> InputFrame:
         keys = pygame.key.get_pressed()
         a_keys = (pygame.K_SPACE, pygame.K_k, pygame.K_RETURN)
-        b_keys = (pygame.K_j,)
+        b_keys = (pygame.K_j, pygame.K_BACKSPACE)
         x_keys = (pygame.K_i,)
         y_keys = (pygame.K_u,)
         held: set[str] = set()
@@ -346,33 +375,72 @@ class App:
         else:
             qx, qy = 0.0, 0.0
 
-        # Menu direction edges, with a hold-to-repeat after 0.38 s.
-        code: str | None = None
-        if abs(qx) + abs(qy) > 1e-6:
-            if abs(qx) >= abs(qy):
-                code = "right" if qx > 0 else "left"
-            else:
-                code = "down" if qy > 0 else "up"
-        dirs: list[str] = []
-        if code != self._prev_dir_code:
-            self._prev_dir_code = code
-            self._dir_hold_time = 0.0
-            self._dir_next_repeat = 0.38
-            if code is not None:
-                dirs.append(code)
-        elif code is not None:
-            self._dir_hold_time += dt
-            if self._dir_hold_time >= self._dir_next_repeat:
-                dirs.append(code)
-                self._dir_next_repeat += 0.14
-        else:
-            self._dir_hold_time = 0.0
+        dirs = self._menu_directions(qx, qy, dt)
 
         pressed = held - self._prev_buttons
         self._prev_buttons = set(held)
         click = self.pending_click
         self.pending_click = None
         return InputFrame((qx, qy), held, pressed, dirs, click, (raw_x, raw_y))
+
+    def _web_input(self, bits: int, press_bits: int, left_x: float, left_y: float, dt: float) -> InputFrame:
+        """Build the same logical InputFrame from gizlet-input's held / pressed bits."""
+        held: set[str] = set()
+        pressed: set[str] = set()
+        for bit, name in ((4, "A"), (5, "B"), (6, "X"), (7, "Y"), (13, "START")):
+            if bits & (1 << bit):
+                held.add(name)
+            if press_bits & (1 << bit):
+                pressed.add(name)
+        pressed |= held - self._prev_buttons
+        self._prev_buttons = set(held)
+        raw_x = (1 if bits & (1 << 3) else 0) - (1 if bits & (1 << 2) else 0)
+        raw_y = (1 if bits & (1 << 1) else 0) - (1 if bits & (1 << 0) else 0)
+        if abs(left_x) + abs(left_y) > 0.25:
+            raw_x, raw_y = float(left_x), float(left_y)
+        qx, qy = quantize8(float(raw_x), float(raw_y))
+        dirs = self._menu_directions(qx, qy, dt)
+        if not dirs:
+            # A D-pad tap can begin and end between two animation frames.
+            for bit, name in ((0, "up"), (1, "down"), (2, "left"), (3, "right")):
+                if press_bits & (1 << bit):
+                    dirs.append(name)
+        return InputFrame((qx, qy), held, pressed, dirs, None, (raw_x, raw_y))
+
+    def resize_web(self, width: int, height: int) -> None:
+        size = (max(320, int(width)), max(240, int(height)))
+        if self.window.get_size() == size:
+            return
+        self.window = pygame.display.set_mode(size)
+
+    def web_frame(
+        self,
+        bits: int,
+        press_bits: int,
+        left_x: float,
+        left_y: float,
+        active: bool,
+        dt: float,
+    ) -> None:
+        """One browser animation frame; controls arrive only from gizlet-input."""
+        dt = max(0.0, min(float(dt), 0.06))
+        inp = self._web_input(int(bits), int(press_bits), float(left_x), float(left_y), dt)
+        if active:
+            self.handle_input(inp, dt)
+        elif (
+            self.scene == "game"
+            and self.game is not None
+            and not self.game.over
+            and self.upgrade_options is None
+            and not self.pause_open
+        ):
+            # The player frame never has focus.  gizlet-input's active() is the
+            # player's "in front, focused and visible" signal, so opening the
+            # normal pause overlay here freezes the match when the player hides.
+            self.pause_open = True
+            self.pause_selected = 0
+        self.draw()
+        self.present()
 
     # ------------------------------------------------------------- state flow
     def start_draft(self) -> None:
@@ -620,7 +688,7 @@ class App:
                     skills.append(idx)
             human_input = {
                 "move": inp.move,
-                "basic": "A" in inp.held,
+                "basic": "A" in inp.held or "A" in inp.pressed,
                 "skills": skills,
             }
         g.update(dt, human_input)
@@ -685,12 +753,13 @@ class App:
         rect = pygame.Rect(300, 444, 360, 74)
         self._panel(s, rect, fill="#163242", outline=GOLD, radius=22, width=2)
         self._draw_text(s, "开始对战", 30, GOLD_LIGHT, rect.center, True, "center")
-        self._draw_text(s, "按 A / Enter 或点击开始", 18, MUTED, (CANVAS_W // 2, 536), False, "center")
+        start_hint = "按 A / Enter 开始" if self.web else "按 A / Enter 或点击开始"
+        self._draw_text(s, start_hint, 18, MUTED, (CANVAS_W // 2, 536), False, "center")
         # Controls and rules.
         controls = [
-            "十字键 / WASD  移动      A / 空格·K  确认、普攻",
-            "B / J  技能一      X / I  技能二      Y / U  技能三",
-            "START / Esc  暂停或继续      B  返回上一级",
+            "十字键 / WASD  移动      A / 空格·Enter·K  确认、普攻",
+            "B / J·Backspace  技能一      X / I  技能二      Y / U  技能三",
+            "START / P  暂停或继续      B  返回上一级",
             "技能自动选择最大生命值最高的目标；不需要手动瞄准",
         ]
         y = 584
@@ -771,7 +840,7 @@ class App:
             prompt = f"轮到你：{d.current_label}" if human else f"机器人行动中：{d.current_label}"
             color = GOLD_LIGHT if human else MUTED
             self._draw_text(s, prompt, 23, color, (CANVAS_W - 26, 28), True, "topright")
-            tip = "方向键选择 · A 确认 · 点击英雄也可选择" if human else "请稍候…"
+            tip = ("方向键选择 · A 确认" if self.web else "方向键选择 · A 确认 · 点击英雄也可选择") if human else "请稍候…"
             self._draw_text(s, tip, 16, MUTED, (CANVAS_W - 26, 62), False, "topright")
         # hero grid
         for i, rect in enumerate(self._draft_card_rects()):
@@ -811,7 +880,8 @@ class App:
         for i, key in enumerate(self.draft.blue_picks):
             self._draw_hero_card(rects[i], key, state="blue_pick", selected=(i == self.choose_selected), big=True)
         self._panel(s, pygame.Rect(200, 574, 560, 58), fill="#163242", outline=GOLD, radius=16)
-        self._draw_text(s, "方向键切换 · A 确认出战 · 点击卡片直接选择", 19, GOLD_LIGHT, (CANVAS_W // 2, 603), True, "center")
+        choose_hint = "方向键切换 · A 确认出战" if self.web else "方向键切换 · A 确认出战 · 点击卡片直接选择"
+        self._draw_text(s, choose_hint, 19, GOLD_LIGHT, (CANVAS_W // 2, 603), True, "center")
         self._draw_text(s, "选中一名你愿意操作的英雄，开始对局。", 16, MUTED, (CANVAS_W // 2, 676), False, "center")
 
     # ----------------------------------------------------------- game drawing
@@ -1187,7 +1257,8 @@ class App:
         pygame.draw.line(s, rgb("#36566A"), (0, 638), (CANVAS_W, 638), 2)
         self._draw_text(s, "技能升级", 42, GOLD_LIGHT, (CANVAS_W // 2, 38), True, "center")
         self._draw_text(s, f"{h.name} · 剩余 {h.upgrade_points} 个升级点 · 游戏暂停中", 20, MUTED, (CANVAS_W // 2, 88), False, "center")
-        self._draw_text(s, "方向键选择 · A 确认 · 点击卡片也可选择", 16, MUTED, (CANVAS_W // 2, 116), False, "center")
+        upgrade_hint = "方向键选择 · A 确认" if self.web else "方向键选择 · A 确认 · 点击卡片也可选择"
+        self._draw_text(s, upgrade_hint, 16, MUTED, (CANVAS_W // 2, 116), False, "center")
         opts = self.upgrade_options
         rects = self._upgrade_card_rects()
         for i, (opt, rect) in enumerate(zip(opts, rects)):
