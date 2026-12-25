@@ -37,7 +37,7 @@ from .geometry import (
     quantize8,
     seg_distance,
 )
-from .heroes import HEROES, HERO_ORDER, effective_skill, upgrade_options
+from .heroes import HEROES, HERO_ORDER, SIGNATURE_SKILL_IDX, effective_skill, upgrade_options
 
 MATCH_DURATION = 900.0
 FIRST_WAVE = 5.0
@@ -892,7 +892,7 @@ class Game:
             if tier >= 3:
                 continue
             skill = HEROES[hero.key]["skills"][idx]
-            for opt_idx, opt in enumerate(upgrade_options(tier)):
+            for opt_idx, opt in enumerate(upgrade_options(hero.key, idx, tier)):
                 options.append({
                     "skill_idx": idx,
                     "option_idx": opt_idx,
@@ -901,6 +901,7 @@ class Game:
                     "name": opt["name"],
                     "desc": opt["desc"],
                     "transforms": tier == 2,
+                    "signature": tier == 2 and SIGNATURE_SKILL_IDX.get(hero.key) == idx,
                 })
         return options
 

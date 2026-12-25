@@ -30,7 +30,16 @@ from src.geometry import (
     quantize8,
     is_walkable,
 )
-from src.heroes import HERO_ORDER, HEROES, PASSIVES, UPGRADE_TIERS, effective_skill
+from src.heroes import (
+    HERO_ORDER,
+    HEROES,
+    PASSIVES,
+    SIGNATURE_SKILL_IDX,
+    SIGNATURE_UPGRADES,
+    UPGRADE_TIERS,
+    effective_skill,
+    upgrade_options,
+)
 
 
 def new_game(blue=("pan", "zheng", "che"), red=("heng", "ya", "cen"), human_slot=0, seed=1, time=1.0):
@@ -109,6 +118,39 @@ class HeroDataTests(unittest.TestCase):
     def test_six_junglers_marked(self):
         junglers = {k for k, h in HEROES.items() if h["jungle"]}
         self.assertEqual(junglers, {"heng", "zheng", "jing", "ya", "lan", "cen"})
+
+    def test_every_hero_has_two_signature_tier_three_options(self):
+        self.assertEqual(set(SIGNATURE_SKILL_IDX), set(HEROES))
+        for key in HERO_ORDER:
+            idx = SIGNATURE_SKILL_IDX[key]
+            sig = upgrade_options(key, idx, 2)
+            self.assertEqual(len(sig), 2, key)
+            self.assertEqual(sig, SIGNATURE_UPGRADES[(key, idx)])
+            self.assertNotEqual(sig[0]["name"], UPGRADE_TIERS[2][0]["name"])
+            self.assertNotIn(sig[0]["name"], ("散华·质变", "极意·质变"))
+            # The other two skills still use the shared tier-3 template.
+            other = (idx + 1) % 3
+            self.assertEqual(upgrade_options(key, other, 2), UPGRADE_TIERS[2])
+
+    def test_signature_options_change_their_skill_fields(self):
+        base = effective_skill("pan", 2, [0, 0, 0], [[], [], []])
+        armored = effective_skill("pan", 2, [0, 0, 3], [[], [], [0, 0, 0]])
+        mobile = effective_skill("pan", 2, [0, 0, 3], [[], [], [0, 0, 1]])
+        self.assertGreater(armored["damage"], base["damage"])
+        self.assertGreater(armored["knockback_first"], mobile["knockback_first"])
+        self.assertLess(mobile["cooldown"], armored["cooldown"])
+        self.assertGreater(mobile["distance"], base["distance"])
+
+    def test_available_upgrades_offer_signature_names_at_tier_three(self):
+        g = new_game(human_slot=0)
+        h = g.human
+        self.assertEqual(h.key, "pan")
+        h.skill_ranks[2] = 2
+        h.upgrade_points = 1
+        names = [o["name"] for o in g.available_upgrades(h) if o["skill_idx"] == 2]
+        self.assertEqual(names, ["破军", "游阵"])
+        self.assertTrue(all(o["transforms"] for o in g.available_upgrades(h) if o["skill_idx"] == 2))
+        self.assertTrue(all(o["signature"] for o in g.available_upgrades(h) if o["skill_idx"] == 2))
 
 
 class GeometryTests(unittest.TestCase):

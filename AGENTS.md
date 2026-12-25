@@ -6,8 +6,8 @@
 
 实现并验证可玩的 3v3 机器人对战——Gizlet OS 原生包与浏览器版——并完成两个目标的打包、发布。发布路线已由用户于 2026-12-25 确认：**GitHub 发布**，目标为仓库 `mahocitrus/xianting`。该仓库最初为私有，后来用户同意改为公开以启用 Play online。不要再次询问路线，也不要添加 `hosted`（那是本机发布路线）。
 
-- v0.1.0 已上线，仅面向 Gizlet OS；v0.2.0 新增浏览器版；v0.2.1 改为跟随镜头与右下角小地图；v0.3.0 修正下路 `lane_path` 方向；v0.4.0 把战场地形从蓝图 640×480 整体放大 3 倍到 1920×1440（`MAP_SCALE = 3.0`；单位尺寸、射程不变；英雄和小兵移速为蓝图值 ×1.2）；v0.5.0 加入 31 个原创程序合成音效、命中伤害数字／粒子／镜头震动、金币与六件装备、野点清理后的队伍短暂加速与回复；v0.6.0 加入防御塔对越塔英雄的 2.5 秒仇恨、机器人回防暴露核心、玩家在暂停选单进入装备商店手动购买（机器人仍自动出装）；当前 v0.7.0 为全部十名英雄加入各自的常驻被动（`PASSIVES`），选英雄界面显示被动说明。`WORLD_SCALE = 1.0`，镜头 `CAMERA_ZOOM = 2.175`，视野约 441×331 设计单位，占地图宽度 23%，接近王者峡谷“视野直径约为地图边长 1/4”的比例。发布状态以 GitHub Actions 和 Gizlet Store 的实际验证为准。
-- 发布通过 `.github/workflows/store-ci.yml`。每次推送到 `main` 都会发布开发版；在 `main` 的历史提交上推送与版本一致的标签（例如 `v0.7.0`）会发布稳定版。CI 的 `package-web` 作业构建并测试网页包，`packages` 汇合两个目标的产物。Gizlet 的 reusable workflow 目前把 Store 的 `scanning` 状态当成异常；等扫描变成 `ready` 后对失败 job 执行 `gh run rerun --failed` 即可，不要因此改动或重打产物。
+- v0.1.0 已上线，仅面向 Gizlet OS；v0.2.0 新增浏览器版；v0.2.1 改为跟随镜头与右下角小地图；v0.3.0 修正下路 `lane_path` 方向；v0.4.0 把战场地形从蓝图 640×480 整体放大 3 倍到 1920×1440（`MAP_SCALE = 3.0`；单位尺寸、射程不变；英雄和小兵移速为蓝图值 ×1.2）；v0.5.0 加入 31 个原创程序合成音效、命中伤害数字／粒子／镜头震动、金币与六件装备、野点清理后的队伍短暂加速与回复；v0.6.0 加入防御塔对越塔英雄的 2.5 秒仇恨、机器人回防暴露核心、玩家在暂停选单进入装备商店手动购买（机器人仍自动出装）；v0.7.0 为全部十名英雄加入各自的常驻被动（`PASSIVES`），选英雄界面显示被动说明；当前 v0.8.0 为每个英雄的第三技能（标志技能）第 3 次升级加入两个专属质变选项（`SIGNATURE_SKILL_IDX`/`SIGNATURE_UPGRADES`），升级面板标记“专属质变”。`WORLD_SCALE = 1.0`，镜头 `CAMERA_ZOOM = 2.175`，视野约 441×331 设计单位，占地图宽度 23%，接近王者峡谷“视野直径约为地图边长 1/4”的比例。发布状态以 GitHub Actions 和 Gizlet Store 的实际验证为准。
+- 发布通过 `.github/workflows/store-ci.yml`。每次推送到 `main` 都会发布开发版；在 `main` 的历史提交上推送与版本一致的标签（例如 `v0.8.0`）会发布稳定版。CI 的 `package-web` 作业构建并测试网页包，`packages` 汇合两个目标的产物。Gizlet 的 reusable workflow 目前把 Store 的 `scanning` 状态当成异常；等扫描变成 `ready` 后对失败 job 执行 `gh run rerun --failed` 即可，不要因此改动或重打产物。
 - 仓库已公开，Gizlet GitHub App 已获授权。Gizlet 当前只对公开仓库开放 **Play online**；私有仓库即使有网页包也不会得到 play_url。
 - 每次推送或发布前先在本地跑完测试、项目检查和打包检查。
 - **Play online** 只是 gizlet.io 上启动浏览器版的入口，仍是离线单机机器人对战，不是联机模式。
@@ -54,7 +54,7 @@
 
 ## 结构
 
-- `src/heroes.py`：十名英雄定义、基础技能数据、`PASSIVES` 常驻被动表和升级选项模板；`Game` 中按英雄 key 落地被动（余震、回摆、疾弦、镜护、猎羽、风息、焰心、远弦、合鸣、清音），`App._draw_choose()` 展示所选英雄被动。
+- `src/heroes.py`：十名英雄定义、基础技能数据、`PASSIVES` 常驻被动表和升级选项模板；`Game` 中按英雄 key 落地被动（余震、回摆、疾弦、镜护、猎羽、风息、焰心、远弦、合鸣、清音），`App._draw_choose()` 展示所选英雄被动。`upgrade_options(hero_key, skill_idx, rank)` 在 `rank == 2` 且为 `SIGNATURE_SKILL_IDX[hero_key]` 时返回 `SIGNATURE_UPGRADES[(hero_key, idx)]` 的两个专属质变，否则返回 `UPGRADE_TIERS[rank]`；`effective_skill()` 还支持选项的 `field_mults`／`set_fields`。
 - `src/game.py`：纯 Python 对局模拟；不导入 pygame。
 - `src/bot.py`：机器人决策；`_goal_for_bot()` 会在己方核心暴露且有敌人靠近时返回 `"defend"` 目标，优先处理靠近核心的敌方英雄／小兵，其余情况按分路、野区、Boss 与推塔行动。
 - `src/draft.py`：十人全池 BP。
@@ -91,11 +91,11 @@
 - `./scripts/dev.sh check`（Gizlet `check-project.py`，目标是 0 error、0 warning）。
 - `./scripts/dev.sh package all`，或分别构建 `package` 与 `package wasm32-unknown-emscripten`；网页包需要先有 `dist/web`。
 
-当前本地记录：`scripts/dev.py test` 通过（当前 59 个，以实际输出为准），`scripts/dev.py check` 为 0 error、0 warning，`scripts/dev.py web` 与 `scripts/dev.py test-web` 通过（standalone 与 sandboxed frame 两项），`scripts/dev.py package all` 生成 Gizlet OS 与网页两个 `.gzl`。线上状态以 GitHub Actions 与 Gizlet Store 的实际验证为准。Store 图标、封面和 1024×768 截图位于 `store/`，来源与许可证记录在 `ASSETS.md`。
+当前本地记录：`scripts/dev.py test` 通过（当前 62 个，以实际输出为准），`scripts/dev.py check` 为 0 error、0 warning，`scripts/dev.py web` 与 `scripts/dev.py test-web` 通过（standalone 与 sandboxed frame 两项），`scripts/dev.py package all` 生成 Gizlet OS 与网页两个 `.gzl`。线上状态以 GitHub Actions 与 Gizlet Store 的实际验证为准。Store 图标、封面和 1024×768 截图位于 `store/`，来源与许可证记录在 `ASSETS.md`。
 
-## 已知简化（v0.1 延续到 v0.7）
+## 已知简化（v0.1 延续到 v0.8）
 
-- 升级先使用共享的通用三阶模板，不逐个实现设计稿里的 180 个专属升级。
+- 技能升级目前以共享三阶二选一模板为主：每个英雄只有第三技能的第 3 次升级有两个专属质变选项；设计稿里 180 个专属升级尚未全部实现。
 - 每处野点是一个简化的野怪群单位。
 - 没有语音、背景音乐、联机、账号、匹配和存档界面；只有程序合成的短音效，两个平台都没有存档，Play online 不是联机。
 - 美术仍以 2D 矢量色块与单字徽记为主。

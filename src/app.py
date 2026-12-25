@@ -883,7 +883,7 @@ class App:
         for line in controls:
             self._draw_text(s, line, 18, MUTED, (CANVAS_W // 2, y), False, "center")
             y += 25
-        self._draw_text(s, "v0.7 · 英雄被动、装备商店、野区与结构攻防 · 队友与对手由 bot 控制", 16, "#7896A8", (CANVAS_W // 2, 700), False, "center")
+        self._draw_text(s, "v0.8 · 专属质变、英雄被动、装备商店与结构攻防 · 队友与对手由 bot 控制", 16, "#7896A8", (CANVAS_W // 2, 700), False, "center")
 
     def _hero_emblem(self, surf: pygame.Surface, cx: int, cy: int, r: int, key: str, ring=None, dim: bool = False) -> None:
         data = HEROES[key]
@@ -1530,7 +1530,7 @@ class App:
             edge = GOLD if selected else LINE_BRIGHT
             self._panel(s, rect, fill=fill, outline=edge, radius=14, width=3 if selected else 2)
             tier = opt["tier"] + 1
-            tag = "质变" if opt["transforms"] else "升级"
+            tag = "专属质变" if opt.get("signature") else ("质变" if opt["transforms"] else "升级")
             self._draw_text(s, f"{opt['skill_name']} · 第{tier}次{tag}", 18, GOLD_LIGHT if opt["transforms"] else MUTED, (rect.x + 16, rect.y + 12), True)
             self._draw_text(s, opt["name"], 30, TEXT, (rect.x + 16, rect.y + 42), True)
             for li, line in enumerate(_wrap_text(opt["desc"], self.F(15), rect.w - 26, 2)):

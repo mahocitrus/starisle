@@ -1,10 +1,10 @@
-"""Hero data and the prototype's shared skill-upgrade template.
+"""Hero data, passives and skill-upgrade definitions.
 
-The design document has a fully authored upgrade tree for every hero.  This
-first playable build wires up one shared three-step, two-choice template so the
-level-up flow, cooldown/damage scaling and third-step transformation can be
-played end to end.  Replacing that template with per-hero options is the next
-content pass.
+Most upgrade steps still use one shared three-step, two-choice template.  Each
+hero's third skill (the signature skill) has two authored tier-3
+transformations in SIGNATURE_UPGRADES; filling in the remaining trees is a
+continuing content pass.  Every hero also has a small always-on rule in
+PASSIVES.
 """
 
 from __future__ import annotations
@@ -71,6 +71,84 @@ UPGRADE_TIERS = (
     ),
 )
 
+# Signature-skill tier-3 transformations.  Every hero's third skill (破阵,
+# 缓时, ... 静场) gets two authored advances instead of the shared tier-3
+# template.  They use the same multiplier grammar as UPGRADE_TIERS plus optional
+# field_mults / set_fields for fields that are unique to that skill.
+SIGNATURE_SKILL_IDX = {
+    "pan": 2, "heng": 2, "zheng": 2, "jing": 2, "ya": 2,
+    "lan": 2, "zhuo": 2, "cen": 2, "luo": 2, "che": 2,
+}
+SIGNATURE_UPGRADES = {
+    ("pan", 2): (
+        {"id": "pan_break_army", "name": "破军", "desc": "冲撞更宽更痛，击退距离 +50%。",
+         "damage_mult": 1.30, "range_mult": 1.20, "field_mults": {"knockback_first": 1.5}},
+        {"id": "pan_mobile_array", "name": "游阵", "desc": "冷却 −32%，冲撞距离略短、击退减弱，适合频繁位移。",
+         "cooldown_mult": 0.68, "range_mult": 0.90, "damage_mult": 0.85,
+         "field_mults": {"knockback_first": 0.35}},
+    ),
+    ("heng", 2): (
+        {"id": "heng_stop_clock", "name": "停钟", "desc": "钟场更大更久，定身更快到来。",
+         "range_mult": 1.15, "duration_mult": 1.20, "cooldown_mult": 0.95,
+         "field_mults": {"zone_root_after": 0.75}},
+        {"id": "heng_walk_clock", "name": "走时", "desc": "冷却 −30%，减速更强，但定身更晚。",
+         "range_mult": 1.15, "cooldown_mult": 0.70, "field_mults": {"zone_slow": 1.35, "zone_root_after": 1.30}},
+    ),
+    ("zheng", 2): (
+        {"id": "zheng_shadowless", "name": "无影", "desc": "冷却 −34%，冲刺距离更远，加速更久。",
+         "cooldown_mult": 0.66, "range_mult": 1.15, "duration_mult": 1.25},
+        {"id": "zheng_sever", "name": "断弦", "desc": "冲刺伤害 +40%，更宽并击退沿途敌人。",
+         "damage_mult": 1.40, "range_mult": 1.20, "cooldown_mult": 1.0,
+         "set_fields": {"knockback_first": 55.0}},
+    ),
+    ("jing", 2): (
+        {"id": "jing_flower_rain", "name": "繁花", "desc": "镜花范围 +35%，伤害 +25%，冷却略短。",
+         "range_mult": 1.35, "damage_mult": 1.25, "cooldown_mult": 0.95},
+        {"id": "jing_light_back", "name": "回光", "desc": "护盾 +55%，持续时间 +25%，冷却 −15%。",
+         "heal_mult": 1.55, "duration_mult": 1.25, "cooldown_mult": 0.85, "damage_mult": 0.90},
+    ),
+    ("ya", 2): (
+        {"id": "ya_swarm", "name": "群鸦", "desc": "归巢射程与伤害 +15%，冷却 −10%。",
+         "range_mult": 1.15, "damage_mult": 1.15, "cooldown_mult": 0.90},
+        {"id": "ya_fatal", "name": "绝命", "desc": "对残血的额外伤害 +50%，冷却 −15%，基础伤害略低。",
+         "field_mults": {"execute_bonus": 1.5}, "cooldown_mult": 0.85, "damage_mult": 0.95},
+    ),
+    ("lan", 2): (
+        {"id": "lan_eye", "name": "风暴眼", "desc": "风穴更大更久，牵引与持续伤害更强。",
+         "range_mult": 1.15, "duration_mult": 1.20,
+         "field_mults": {"zone_pull": 1.6, "zone_damage": 1.5, "zone_slow": 1.4}},
+        {"id": "lan_roam", "name": "游风", "desc": "风穴伤害 +45%，冷却 −20%，但不再牵引。",
+         "damage_mult": 1.0, "range_mult": 1.1, "cooldown_mult": 0.80,
+         "set_fields": {"zone_pull": 0.0}, "field_mults": {"zone_damage": 1.45}},
+    ),
+    ("zhuo", 2): (
+        {"id": "zhuo_double_curtain", "name": "连幕", "desc": "焰幕范围 +25%，伤害 +25%，冷却 −10%。",
+         "range_mult": 1.25, "damage_mult": 1.25, "cooldown_mult": 0.90},
+        {"id": "zhuo_fire_dance", "name": "火舞", "desc": "冷却 −32%，加速更强更久，但击退减弱。",
+         "cooldown_mult": 0.68, "damage_mult": 0.90, "duration_mult": 1.25,
+         "field_mults": {"speed_buff_pct": 1.5, "knockback": 0.35}},
+    ),
+    ("cen", 2): (
+        {"id": "cen_chase_star", "name": "逐星", "desc": "回弦步伤害 +35%，射程 +15%，后撤更远。",
+         "damage_mult": 1.35, "range_mult": 1.15, "field_mults": {"backstep": 1.25}},
+        {"id": "cen_wind_back", "name": "回风", "desc": "冷却 −30%，后撤距离 +50%，伤害略降。",
+         "cooldown_mult": 0.70, "damage_mult": 0.90, "field_mults": {"backstep": 1.50}},
+    ),
+    ("luo", 2): (
+        {"id": "luo_full_ensemble", "name": "齐奏", "desc": "合奏范围与护盾 +25%，加速更久。",
+         "range_mult": 1.25, "heal_mult": 1.25, "duration_mult": 1.20, "cooldown_mult": 0.92},
+        {"id": "luo_quick_ensemble", "name": "迅奏", "desc": "冷却 −30%，加速更强，但护盾略低。",
+         "cooldown_mult": 0.70, "heal_mult": 0.90, "duration_mult": 1.10,
+         "field_mults": {"speed_buff_pct": 1.35}},
+    ),
+    ("che", 2): (
+        {"id": "che_long_hush", "name": "长寂", "desc": "静场范围 +25%，持续 +40%，冷却 −10%。",
+         "range_mult": 1.25, "duration_mult": 1.40, "cooldown_mult": 0.90},
+        {"id": "che_echo_hush", "name": "回响", "desc": "冷却 −30%，减速更强，范围略小。",
+         "cooldown_mult": 0.70, "range_mult": 0.95, "damage_mult": 1.0,
+         "field_mults": {"zone_slow": 1.5}},
+    ),
+}
 # Damage/heal fields and range-like fields.  Keeping the mapping in one place
 # makes the generic upgrade template apply to every shape without special cases.
 _DAMAGE_FIELDS = ("damage", "zone_damage", "zone_trigger_damage", "self_heal")
@@ -449,8 +527,15 @@ PASSIVES = {
 DEFAULT_SKILL_KEYS = tuple(_DAMAGE_FIELDS) + tuple(_HEAL_FIELDS) + tuple(_RANGE_FIELDS) + tuple(_DURATION_FIELDS)
 
 
-def upgrade_options(rank: int) -> tuple[dict, dict]:
+def upgrade_options(hero_key: str | None, skill_idx: int | None, rank: int) -> tuple[dict, dict]:
     """Return the two options for a skill's next upgrade (rank 0..2)."""
+    if (
+        rank == 2
+        and hero_key is not None
+        and skill_idx is not None
+        and SIGNATURE_SKILL_IDX.get(hero_key) == skill_idx
+    ):
+        return SIGNATURE_UPGRADES[(hero_key, skill_idx)]
     return UPGRADE_TIERS[rank]
 
 
@@ -460,7 +545,7 @@ def effective_skill(hero_key: str, skill_idx: int, ranks: list[int], choices: li
     rank = ranks[skill_idx]
     picked = choices[skill_idx]
     for step in range(rank):
-        opt = UPGRADE_TIERS[step][picked[step]]
+        opt = upgrade_options(hero_key, skill_idx, step)[picked[step]]
         dmg = opt.get("damage_mult", 1.0)
         heal = opt.get("heal_mult", 1.0)
         rng = opt.get("range_mult", 1.0)
@@ -478,6 +563,11 @@ def effective_skill(hero_key: str, skill_idx: int, ranks: list[int], choices: li
         for field in _DURATION_FIELDS:
             if field in data:
                 data[field] = data[field] * dur
+        for field, mult in opt.get("field_mults", {}).items():
+            if field in data:
+                data[field] = data[field] * mult
+        for field, value in opt.get("set_fields", {}).items():
+            data[field] = value
         data["cooldown"] = data["cooldown"] * cd
     data["rank"] = rank
     return data
@@ -485,4 +575,4 @@ def effective_skill(hero_key: str, skill_idx: int, ranks: list[int], choices: li
 
 def skill_option_text(hero_key: str, skill_idx: int, rank: int, option_idx: int) -> str:
     """A short UI sentence for the shared option template."""
-    return UPGRADE_TIERS[rank][option_idx]["desc"]
+    return upgrade_options(hero_key, skill_idx, rank)[option_idx]["desc"]
