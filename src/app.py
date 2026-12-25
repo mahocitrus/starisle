@@ -18,13 +18,11 @@ from .draft import DRAFT_ORDER, Draft
 from .game import (
     BOSS_DAMAGE,
     BOSS_HP,
-    BOSS_SPAWN_TIMES,
     CORE_POSITIONS,
     DIFFICULTY_LABELS,
     GEAR,
     GEAR_BY_ID,
     GEAR_UPGRADES,
-    MATCH_DURATION,
     MAX_LEVEL,
     TOWER_POSITIONS,
     Game,
@@ -171,6 +169,7 @@ class App:
         self.scene = "title"
         self.difficulty = "standard"
         self.practice_mode = False
+        self.blitz_mode = False
         self.tutorial_open = False
         self.tutorial_page = 0
         self.tutorial_seen = False
@@ -500,16 +499,21 @@ class App:
         human_slot: int,
         difficulty: str | None = None,
         practice: bool | None = None,
+        blitz: bool | None = None,
     ) -> None:
         difficulty = self.difficulty if difficulty is None else difficulty
         if difficulty not in DIFFICULTY_LABELS:
             difficulty = "standard"
         practice_flag = self.practice_mode if practice is None else bool(practice)
+        blitz_flag = self.blitz_mode if blitz is None else bool(blitz)
+        if practice_flag:
+            blitz_flag = False
         self.difficulty = difficulty
         self.practice_mode = practice_flag
+        self.blitz_mode = blitz_flag
         self.game = Game(
             blue_keys, red_keys, human_slot=human_slot,
-            seed=random.randrange(1, 1_000_000), difficulty=difficulty, practice=practice_flag,
+            seed=random.randrange(1, 1_000_000), difficulty=difficulty, practice=practice_flag, blitz=blitz_flag,
         )
         self.scene = "game"
         self.upgrade_options = None
@@ -561,14 +565,14 @@ class App:
             ("目标：推进兵线，攻破核心", [
                 "跟随小兵沿上、下两路推进。先拆两座门塔，再伤害并击破敌方核心。",
                 "补刀小兵、击败英雄、清理野点和击杀中央 Boss 都能获得经验与金币。",
-                "5:00 与 10:00 Boss 出现；击杀后全队 +1 升级点，等级最高 6 级。",
-                "阵亡后会在基地重生。15:00 仍未分胜负，会按核心耐久、再按门塔总耐久判定。",
+                "中央 Boss 会按顶部倒计时出现；击杀后全队 +1 升级点，等级最高 6 级。",
+                "阵亡后会在基地重生。时间到仍未分胜负，会按核心耐久、再按门塔总耐久判定。",
             ]),
             ("操作：自动索敌，专注走位", [
                 "十字键 / WASD 移动；A / 空格 / Enter 普攻。普攻和技能自动选择范围内最大生命值最高的敌人。",
                 "B / J 技能一， X / I 技能二， Y / U 技能三；技能冷却好就能施放，不需要手动瞄准。",
                 "START / P 暂停并打开菜单；暂停里可以进入装备商店、开关音效，B 返回上一级。",
-                "标题画面：←／→ 切换难度，X 切换训练场，Y 打开本指南。",
+                "标题画面：←／→ 切换难度，X 循环标准／训练场／极速对决，Y 打开本指南。",
             ]),
             ("成长：升级二选一，金币自由出装", [
                 "获得升级点后，方向键选择技能强化、A 确认。每个技能最多升级 3 次，第 3 次是专属质变。",
@@ -614,7 +618,13 @@ class App:
                 self.difficulty = DIFFICULTY_ORDER[(DIFFICULTY_ORDER.index(self.difficulty) + step) % len(DIFFICULTY_ORDER)]
                 self.audio.play("ui_move")
             if "X" in inp.pressed:
-                self.practice_mode = not self.practice_mode
+                if self.practice_mode:
+                    self.practice_mode = False
+                    self.blitz_mode = True
+                elif self.blitz_mode:
+                    self.blitz_mode = False
+                else:
+                    self.practice_mode = True
                 self.audio.play("ui_confirm")
             if "Y" in inp.pressed:
                 self.tutorial_page = 0
@@ -1020,12 +1030,12 @@ class App:
         self._draw_text(s, "开始对战", 30, GOLD_LIGHT, rect.center, True, "center")
         start_hint = "按 A / Enter 开始 · Y 新手指南" if self.web else "按 A / Enter 或点击开始 · Y 新手指南"
         self._draw_text(s, start_hint, 18, MUTED, (CANVAS_W // 2, 536), False, "center")
-        mode_label = "训练场" if self.practice_mode else "标准对战"
+        mode_label = "训练场" if self.practice_mode else ("极速对决" if self.blitz_mode else "标准对战")
         self._draw_text(
             s,
             f"难度：{DIFFICULTY_LABELS[self.difficulty]}（←／→ 切换） · 模式：{mode_label}（X 切换）",
             16,
-            GOLD_LIGHT if self.practice_mode else MUTED,
+            GOLD_LIGHT if (self.practice_mode or self.blitz_mode) else MUTED,
             (CANVAS_W // 2, 560),
             False,
             "center",
@@ -1041,7 +1051,7 @@ class App:
         for line in controls:
             self._draw_text(s, line, 18, MUTED, (CANVAS_W // 2, y), False, "center")
             y += 25
-        self._draw_text(s, "v0.13 · 装备双分支进阶 · 全技能专属质变／被动／商店／新手指南 · 队友与对手由 bot 控制", 16, "#7896A8", (CANVAS_W // 2, 700), False, "center")
+        self._draw_text(s, "v0.14 · 极速对决模式 · 装备双分支／专属质变／被动／新手指南 · 队友与对手由 bot 控制", 16, "#7896A8", (CANVAS_W // 2, 700), False, "center")
 
     def _hero_emblem(self, surf: pygame.Surface, cx: int, cy: int, r: int, key: str, ring=None, dim: bool = False) -> None:
         data = HEROES[key]
@@ -1511,13 +1521,13 @@ class App:
         pygame.draw.rect(s, rgb("#0A1620"), pygame.Rect(0, 0, CANVAS_W, 46))
         pygame.draw.line(s, rgb("#36566A"), (0, 46), (CANVAS_W, 46), 2)
         # timer and boss status
-        remain = max(0.0, MATCH_DURATION - g.time)
+        remain = max(0.0, g.match_duration - g.time)
         mm, ss = int(remain // 60), int(remain % 60)
         self._draw_text(s, f"{mm:02d}:{ss:02d}", 27, "#F6F7EA", (CANVAS_W // 2, 17), True, "center")
         if g.boss is not None and g.boss.alive:
             boss_text = f"Boss 已出现 · HP {int(g.boss.hp)}"
         else:
-            next_time = next((t for t in BOSS_SPAWN_TIMES if t > g.time), None)
+            next_time = next((t for t in g.boss_spawn_times if t > g.time), None)
             if next_time is None:
                 boss_text = "Boss 已全部结束"
             else:
@@ -1525,9 +1535,11 @@ class App:
                 boss_text = f"Boss {b // 60}:{b % 60:02d} 后出现"
         if g.practice:
             boss_text = "训练场 · " + boss_text
+        elif g.blitz:
+            boss_text = "极速对决 · " + boss_text
         elif g.difficulty != "standard":
             boss_text = f"{DIFFICULTY_LABELS[g.difficulty]}难度 · " + boss_text
-        self._draw_text(s, boss_text, 13, GOLD_LIGHT if (g.boss and g.boss.alive) or g.practice else MUTED, (CANVAS_W // 2, 35), False, "center")
+        self._draw_text(s, boss_text, 13, GOLD_LIGHT if (g.boss and g.boss.alive) or g.practice or g.blitz else MUTED, (CANVAS_W // 2, 35), False, "center")
         # Left and right team blocks
         for team, sign in ((0, -1), (1, 1)):
             core = g.cores[team]
@@ -1851,7 +1863,7 @@ class App:
             if g.reason == "core":
                 sub = "击破敌方核心"
             else:
-                sub = "15:00 时间到：核心耐久 → 两座门塔总耐久"
+                sub = f"{int(g.match_duration // 60)}:{int(g.match_duration % 60):02d} 时间到：核心耐久 → 两座门塔总耐久"
         self._draw_text(s, title, 64, color, (CANVAS_W // 2, 180), True, "center")
         self._draw_text(s, sub, 22, TEXT, (CANVAS_W // 2, 244), False, "center")
         # Summary cards
@@ -1892,7 +1904,7 @@ class App:
         self._draw_text(s, "返回标题  B", 21, TEXT, btn2.center, True, "center")
         self._draw_text(
             s,
-            f"难度 {DIFFICULTY_LABELS.get(g.difficulty, '标准')}{' · 训练场' if g.practice else ''} · 对局时间 {g.time:04.1f}s · 所有队友与对手均由 bot 控制",
+            f"难度 {DIFFICULTY_LABELS.get(g.difficulty, '标准')}{' · 训练场' if g.practice else (' · 极速对决' if g.blitz else '')} · 对局时间 {g.time:04.1f}s · 所有队友与对手均由 bot 控制",
             15,
             MUTED,
             (CANVAS_W // 2, 650),

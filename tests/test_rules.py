@@ -6,6 +6,10 @@ import unittest
 from src.bot import _bot_wants_skill, _goal_for_bot
 from src.draft import DRAFT_ORDER, Draft
 from src.game import (
+    BLITZ_COOLDOWN_MULT,
+    BLITZ_DURATION,
+    BLITZ_GOLD_MULT,
+    BLITZ_STRUCTURE_HP_MULT,
     BOSS_HP,
     BOSS_SPAWN_TIMES,
     CAMP_RESPAWN,
@@ -14,6 +18,7 @@ from src.game import (
     GEAR_UPGRADES,
     MATCH_DURATION,
     MAX_LEVEL,
+    PASSIVE_GOLD_RATE,
     TOWER_AGGRO_SECONDS,
     XP_NEXT,
     Game,
@@ -730,6 +735,45 @@ class DifficultyAndPracticeTests(unittest.TestCase):
         before = blue_tower.hp
         self.assertGreater(standard.deal_damage(blue_tower, 100.0, 1), 0.0)
         self.assertLess(blue_tower.hp, before)
+
+
+class BlitzModeTests(unittest.TestCase):
+    def test_blitz_shortens_match_and_boss_timers(self):
+        g = new_game(blitz=True)
+        self.assertTrue(g.blitz)
+        self.assertEqual(g.match_duration, BLITZ_DURATION)
+        self.assertEqual(g.boss_spawn_times, (150.0, 300.0))
+        self.assertEqual(new_game().match_duration, MATCH_DURATION)
+        self.assertEqual(new_game().boss_spawn_times, (300.0, 600.0))
+
+    def test_blitz_gives_faster_gold_and_weaker_structures_but_also_faster_skills(self):
+        standard = new_game()
+        blitz = new_game(blitz=True)
+        self.assertAlmostEqual(
+            blitz.towers[0]["top"].max_hp,
+            standard.towers[0]["top"].max_hp * BLITZ_STRUCTURE_HP_MULT,
+        )
+        self.assertAlmostEqual(blitz.cores[0].max_hp, standard.cores[0].max_hp * BLITZ_STRUCTURE_HP_MULT)
+        h = blitz.human
+        h.gold = 0.0
+        blitz.update_hero_passives(1.0)
+        self.assertAlmostEqual(h.gold, PASSIVE_GOLD_RATE * BLITZ_GOLD_MULT)
+        h.skill_cd[0] = 0.0
+        self.assertTrue(blitz.cast_skill(h, 0))
+        self.assertAlmostEqual(h.skill_cd[0], h.skill(0)["cooldown"] * BLITZ_COOLDOWN_MULT, places=4)
+        std_h = standard.human
+        std_h.skill_cd[0] = 0.0
+        self.assertTrue(standard.cast_skill(std_h, 0))
+        self.assertAlmostEqual(std_h.skill_cd[0], std_h.skill(0)["cooldown"], places=4)
+
+    def test_blitz_timeout_uses_its_own_duration(self):
+        g = new_game(blitz=True)
+        g.time = BLITZ_DURATION - 0.01
+        g.next_wave = BLITZ_DURATION + 1.0
+        g.next_boss_idx = len(g.boss_spawn_times)
+        g.update(0.02)
+        self.assertTrue(g.over)
+        self.assertEqual(g.reason, "draw")
 
 
 class GearUpgradeTests(unittest.TestCase):

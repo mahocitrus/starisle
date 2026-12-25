@@ -116,6 +116,25 @@ class HeadlessUITests(unittest.TestCase):
         self.assertEqual(tower.hp, before)
         app.draw()
 
+    def test_title_x_cycles_standard_training_and_blitz(self):
+        app = App()
+        app.scene = "title"
+        app.handle_input(frame(pressed={"X"}), 0.016)
+        self.assertTrue(app.practice_mode)
+        self.assertFalse(app.blitz_mode)
+        app.handle_input(frame(pressed={"X"}), 0.016)
+        self.assertFalse(app.practice_mode)
+        self.assertTrue(app.blitz_mode)
+        app.start_game(["pan", "zheng", "che"], ["heng", "ya", "cen"], human_slot=0)
+        self.assertTrue(app.game.blitz)
+        self.assertFalse(app.game.practice)
+        self.assertEqual(app.game.match_duration, 480.0)
+        app.draw()
+        app._restart_to_title()
+        app.handle_input(frame(pressed={"X"}), 0.016)
+        self.assertFalse(app.blitz_mode)
+        self.assertFalse(app.practice_mode)
+
     def test_upgrade_overlay_pauses_then_applies(self):
         app = App()
         app.start_game(["pan", "zheng", "che"], ["heng", "ya", "cen"], human_slot=0)

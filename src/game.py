@@ -46,6 +46,11 @@ DIFFICULTY_SCALING = {
     "standard": (1.0, 1.0),
     "veteran": (1.12, 1.12),
 }
+BLITZ_DURATION = 480.0
+BLITZ_BOSS_SPAWN_TIMES = (150.0, 300.0)
+BLITZ_GOLD_MULT = 1.6
+BLITZ_STRUCTURE_HP_MULT = 0.8
+BLITZ_COOLDOWN_MULT = 0.75
 FIRST_WAVE = 5.0
 WAVE_INTERVAL = 20.0
 BOSS_SPAWN_TIMES = (300.0, 600.0)
@@ -432,10 +437,14 @@ class Game:
         seed: int = 1,
         difficulty: str = "standard",
         practice: bool = False,
+        blitz: bool = False,
     ):
         self.rng = random.Random(seed)
         self.difficulty = difficulty if difficulty in DIFFICULTY_SCALING else "standard"
         self.practice = bool(practice)
+        self.blitz = bool(blitz)
+        self.match_duration = BLITZ_DURATION if self.blitz else MATCH_DURATION
+        self.boss_spawn_times = BLITZ_BOSS_SPAWN_TIMES if self.blitz else BOSS_SPAWN_TIMES
         self.time = 0.0
         self.over = False
         self.winner: int | None = None
@@ -487,7 +496,8 @@ class Game:
         self.human = self.blue_heroes[self.human_slot] if self.human_slot is not None else None
         self._create_structures()
         self.add_log("对局开始：蓝方 3 人对红方 3 人")
-        self.add_log("5:00 与 10:00 中央 Boss 出现，击杀后全队各 +1 升级点")
+        boss_schedule = " 与 ".join(f"{int(t // 60)}:{int(t % 60):02d}" for t in self.boss_spawn_times)
+        self.add_log(f"{boss_schedule} 中央 Boss 出现，击杀后全队各 +1 升级点")
 
     # ------------------------------------------------------------------ setup
     def _create_structures(self) -> None:
@@ -496,7 +506,7 @@ class Game:
                 tx, ty = TOWER_POSITIONS[team][lane]
                 tower = Unit(
                     team, "tower", f"{'蓝' if team == 0 else '红'}方门塔",
-                    tx, ty, TOWER_HP, radius=15.0, attack_damage=TOWER_DAMAGE,
+                    tx, ty, TOWER_HP * (BLITZ_STRUCTURE_HP_MULT if self.blitz else 1.0), radius=15.0, attack_damage=TOWER_DAMAGE,
                     attack_range=TOWER_RANGE, attack_interval=TOWER_INTERVAL,
                 )
                 tower.lane = lane
@@ -505,7 +515,7 @@ class Game:
                 self.units.append(tower)
                 self.towers[team][lane] = tower
             cx, cy = CORE_POSITIONS[team]
-            core = Unit(team, "core", f"{'蓝' if team == 0 else '红'}方核心", cx, cy, CORE_HP, radius=23.0)
+            core = Unit(team, "core", f"{'蓝' if team == 0 else '红'}方核心", cx, cy, CORE_HP * (BLITZ_STRUCTURE_HP_MULT if self.blitz else 1.0), radius=23.0)
             self.cores[team] = core
             self.units.append(core)
 
@@ -1237,7 +1247,8 @@ class Game:
         else:
             target = self.hero_target(hero, cast_range)
         # Set cooldown before scheduling delayed effects.
-        hero.skill_cd[idx] = float(skill.get("cooldown", 5.0)) * (1.0 - hero.gear_cdr)
+        cooldown_mult = BLITZ_COOLDOWN_MULT if self.blitz else 1.0
+        hero.skill_cd[idx] = float(skill.get("cooldown", 5.0)) * (1.0 - hero.gear_cdr) * cooldown_mult
         self.cue("cast_" + shape)
         if hero.key == "lan":
             self._apply_speed_buff(hero, 0.12, 1.0)
@@ -1459,11 +1470,12 @@ class Game:
         self.add_particles(x, y, (255, 242, 210), 8, speed=120.0, ttl=0.55, size=2.4, gravity=-16.0)
         self.add_shake(6.0)
         self.cue("boss_spawn")
-        self.add_log(f"{'5:00' if idx == 0 else '10:00'} 中央 Boss 已出现，击杀后全队每人 +1 升级点")
+        spawn_time = self.boss_spawn_times[idx] if idx < len(self.boss_spawn_times) else self.time
+        self.add_log(f"{int(spawn_time // 60)}:{int(spawn_time % 60):02d} 中央 Boss 已出现，击杀后全队每人 +1 升级点")
         self.add_announcement("中央 Boss 降临 · 击杀后全队 +1 升级点", 3.2)
 
     def _maybe_spawn_boss(self) -> None:
-        while self.next_boss_idx < len(BOSS_SPAWN_TIMES) and self.time >= BOSS_SPAWN_TIMES[self.next_boss_idx]:
+        while self.next_boss_idx < len(self.boss_spawn_times) and self.time >= self.boss_spawn_times[self.next_boss_idx]:
             idx = self.next_boss_idx
             self.next_boss_idx += 1
             if self.boss is not None and self.boss.alive:
@@ -1538,7 +1550,7 @@ class Game:
 
     def update_hero_passives(self, dt: float) -> None:
         for h in self.heroes:
-            h.gold += PASSIVE_GOLD_RATE * dt
+            h.gold += PASSIVE_GOLD_RATE * (BLITZ_GOLD_MULT if self.blitz else 1.0) * dt
             self.auto_buy(h)
         for h in self.heroes:
             if not h.alive:
@@ -1782,7 +1794,7 @@ class Game:
         dt = max(0.0, min(float(dt), 0.06))
         self.time += dt
         # Waves, camps, bosses.
-        while self.time >= self.next_wave and self.next_wave < MATCH_DURATION:
+        while self.time >= self.next_wave and self.next_wave < self.match_duration:
             self._spawn_wave()
             self.next_wave += WAVE_INTERVAL
         self._maybe_spawn_camps()
@@ -1811,7 +1823,7 @@ class Game:
         self.update_effects(dt)
         self.update_hero_passives(dt)
         # End conditions.
-        if not self.over and self.time >= MATCH_DURATION:
+        if not self.over and self.time >= self.match_duration:
             self.settle_timeout()
 
     def settle_timeout(self) -> None:
@@ -1842,5 +1854,5 @@ class Game:
             self.add_log("对局结束：平局")
         else:
             self.cue("victory" if winner == 0 else "defeat")
-            what = "摧毁核心" if reason == "core" else "15:00 结算"
+            what = "摧毁核心" if reason == "core" else f"{int(self.match_duration // 60)}:{int(self.match_duration % 60):02d} 结算"
             self.add_log(f"{'蓝' if winner == 0 else '红'}方胜利（{what}）")
