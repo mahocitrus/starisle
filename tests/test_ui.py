@@ -266,6 +266,27 @@ class HeadlessUITests(unittest.TestCase):
         app.handle_input(frame(pressed={"START"}), 0.016)
         self.assertFalse(app.pause_open)
 
+    def test_training_checklist_tracks_basic_actions(self):
+        app = App()
+        app.start_game(["lan", "zheng", "pan"], ["heng", "ya", "cen"], human_slot=0, practice=True)
+        g = app.game
+        h = g.human
+        self.assertEqual(set(app.training_tasks), {"move", "basic", "skill", "shop", "upgrade"})
+        self.assertFalse(any(app.training_tasks.values()))
+        h.x += 40.0
+        h.attack_cd = 0.7
+        h.skill_cd[0] = 3.0
+        h.items = ["edge"]
+        h.skill_ranks[0] = 1
+        h.skill_choices[0] = [0]
+        app._update_training_tasks()
+        self.assertTrue(all(app.training_tasks.values()), app.training_tasks)
+        app.draw()
+        standard = App()
+        standard.start_game(["lan", "zheng", "pan"], ["heng", "ya", "cen"], human_slot=0)
+        self.assertEqual(standard.training_tasks, {})
+        standard.draw()
+
     def test_result_x_toggles_full_scoreboard(self):
         app = App()
         g = Game(["lan", "zheng", "pan"], ["heng", "ya", "cen"], human_slot=0, seed=1)

@@ -183,6 +183,10 @@ class App:
         self.upgrade_selected = 0
         self.result_timer = 0.0
         self.result_page = 0
+        self.training_tasks: dict[str, bool] = {}
+        self.training_anchor: tuple[float, float] | None = None
+        self.training_prev_attack_cd = 0.0
+        self.training_prev_skill_cd = [0.0, 0.0, 0.0]
         self.pause_open = False
         self.pause_selected = 0
         self.shop_open = False
@@ -530,6 +534,36 @@ class App:
         self.shop_upgrade_base = None
         self.shop_upgrade_choice = 0
         self.kit_open = False
+        human = self.game.human
+        self.training_tasks = (
+            {"move": False, "basic": False, "skill": False, "shop": False, "upgrade": False}
+            if practice_flag and human is not None else {}
+        )
+        self.training_anchor = (human.x, human.y) if self.training_tasks and human is not None else None
+        self.training_prev_attack_cd = human.attack_cd if human is not None else 0.0
+        self.training_prev_skill_cd = list(human.skill_cd) if human is not None else [0.0, 0.0, 0.0]
+
+    def _update_training_tasks(self) -> None:
+        g = self.game
+        if g is None or not g.practice or not self.training_tasks or g.human is None:
+            return
+        h = g.human
+        if h.alive:
+            if (
+                self.training_anchor is not None
+                and math.hypot(h.x - self.training_anchor[0], h.y - self.training_anchor[1]) >= 28.0
+            ):
+                self.training_tasks["move"] = True
+            if h.attack_cd > self.training_prev_attack_cd + 0.01:
+                self.training_tasks["basic"] = True
+            if any(h.skill_cd[i] > self.training_prev_skill_cd[i] + 0.01 for i in range(3)):
+                self.training_tasks["skill"] = True
+            if h.items:
+                self.training_tasks["shop"] = True
+            if any(rank > 0 for rank in h.skill_ranks):
+                self.training_tasks["upgrade"] = True
+        self.training_prev_attack_cd = h.attack_cd
+        self.training_prev_skill_cd = list(h.skill_cd)
 
     def _open_upgrade_overlay_if_needed(self) -> None:
         g = self.game
@@ -1054,6 +1088,7 @@ class App:
             }
         g.update(dt, human_input)
         self._play_game_cues(g)
+        self._update_training_tasks()
         if not g.over:
             self._open_upgrade_overlay_if_needed()
         else:
@@ -1148,7 +1183,7 @@ class App:
         for line in controls:
             self._draw_text(s, line, 18, MUTED, (CANVAS_W // 2, y), False, "center")
             y += 25
-        self._draw_text(s, "v0.17 · 全队数据 / 英雄档案 / 极速对决 / 装备双分支 / 连杀赏金 · 队友与对手由 bot 控制", 16, "#7896A8", (CANVAS_W // 2, 700), False, "center")
+        self._draw_text(s, "v0.18 · 训练任务清单 / 全队数据 / 英雄档案 / 极速对决 / 装备双分支 · 队友与对手由 bot 控制", 16, "#7896A8", (CANVAS_W // 2, 700), False, "center")
 
     def _hero_emblem(self, surf: pygame.Surface, cx: int, cy: int, r: int, key: str, ring=None, dim: bool = False) -> None:
         data = HEROES[key]
@@ -1761,6 +1796,26 @@ class App:
             banner = pygame.Rect(285, 58, 390, 38)
             self._panel(s, banner, fill="#123040", outline=GOLD, radius=12, width=2)
             self._draw_text(s, _clip_text(g.announce, self.F(18), 360), 18, GOLD_LIGHT, banner.center, True, "center")
+        if g.practice and g.human is not None and self.training_tasks:
+            done = sum(1 for value in self.training_tasks.values() if value)
+            all_done = done == len(self.training_tasks)
+            panel = pygame.Rect(14, 56, 252, 176)
+            self._panel(s, panel, fill="#0B1A24", outline=GREEN if all_done else LINE_BRIGHT, radius=12, width=2)
+            header = "训练任务完成！" if all_done else f"训练任务 {done}/{len(self.training_tasks)}"
+            self._draw_text(s, header, 17, GREEN if all_done else GOLD_LIGHT, (28, 66), True)
+            labels = (
+                ("move", "移动一段距离"),
+                ("basic", "普攻攻击一次"),
+                ("skill", "释放任意技能"),
+                ("shop", "在暂停商店买装备"),
+                ("upgrade", "选择一次技能升级"),
+            )
+            y = 94
+            for key, label in labels:
+                checked = bool(self.training_tasks.get(key, False))
+                self._draw_text(s, "✓" if checked else "○", 15, GREEN if checked else "#6E8798", (28, y), True)
+                self._draw_text(s, label, 15, "#BFD6E3" if checked else TEXT, (52, y), False)
+                y += 23
 
     def _draw_tutorial_overlay(self) -> None:
         s = self.canvas
