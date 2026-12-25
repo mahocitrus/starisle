@@ -1,16 +1,52 @@
-name = "xianting"
-title = "弦庭"
-version = "0.1.0"
-description = "Native 3v3 handheld MOBA built in Rust + raylib for Gizlet OS."
+id = "io.gizlet.xianting"
+name = "弦庭"
+version = "0.20.0"
+category = "game"
+description = "面向低性能掌机的原生 3v3 MOBA：纯十字键+ABXY零瞄准走位博弈、最大生命值仇恨与2×2×2技能质变。"
+subcategories = ["action", "strategy"]
+color = "#2d7ff9"
 license = "MIT"
-kind = "game"
+runtime = 1
+
+[names]
+en = "Xianting"
+zh-CN = "弦庭"
+
+[[controls]]
+button = "dpad"
+action = "移动 / 升级选分支"
+
+[[controls]]
+button = "a"
+action = "短按普攻 / 长按4色全范围"
+
+[[controls]]
+button = "x"
+action = "松开释放技能1 / 长按加点"
+
+[[controls]]
+button = "y"
+action = "松开释放技能2 / 长按加点"
+
+[[controls]]
+button = "b"
+action = "松开释放技能3 / 长按加点"
+
+[[controls]]
+button = "start"
+action = "设置浮层（不暂停对局）"
 
 [[packages]]
 target = "aarch64-unknown-linux-gnu"
 tier = "lite"
-entry = "xianting-client"
+entry = "bin/xianting-client"
 
 [[packages]]
-target = "wasm32-unknown-emscripten"
-tier = "full"
-entry = "index.html"
+target = "x86_64-unknown-linux-gnu"
+tier = "lite"
+entry = "bin/xianting-client"
+
+[[packages]]
+target = "x86_64-pc-windows-msvc"
+tier = "lite"
+entry = "bin/xianting-client.exe"
