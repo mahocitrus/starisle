@@ -12,7 +12,7 @@
 
 ## 发布路线
 
-发布路线是 **GitHub**（2026-12-25 用户确认）：私有仓库 `mahocitrus/xianting`，通过仓库内的 [Store CI 工作流](.github/workflows/store-ci.yml) 发布。推送到 `main` 会发布开发版；在 `main` 的历史提交上推送与版本一致的标签（例如 `v0.2.0`）会发布稳定版。仓库是私有的，Store 验证依赖仓库所有者给 Gizlet GitHub App 的授权。
+发布路线是 **GitHub**（2026-12-25 用户确认）：公开仓库 `mahocitrus/xianting`，通过仓库内的 [Store CI 工作流](.github/workflows/store-ci.yml) 发布。推送到 `main` 会发布开发版；在 `main` 的历史提交上推送与版本一致的标签（例如 `v0.2.0`）会发布稳定版。仓库最初为私有，后经用户同意改为公开，因为 Gizlet 当前只对公开仓库开放 **Play online**。Gizlet GitHub App 已获仓库授权。
 
 CI 分别构建 Gizlet OS 与网页包：`package-web` 作业构建 `dist/web`、运行浏览器测试并打包网页 `.gzl`，再由汇合作业一起上传。发布结果以 GitHub Actions 和 Gizlet Store 的实际验证为准。
 

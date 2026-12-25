@@ -4,11 +4,11 @@
 
 ## 当前目标
 
-实现并验证 v0.2 可玩的 3v3 机器人对战——Gizlet OS 原生包与浏览器版——并完成两个目标的打包、发布。发布路线已由用户于 2026-12-25 确认：**GitHub 发布**，目标为私有仓库 `mahocitrus/xianting`。不要再次询问路线，也不要添加 `hosted`（那是本机发布路线）。
+实现并验证 v0.2 可玩的 3v3 机器人对战——Gizlet OS 原生包与浏览器版——并完成两个目标的打包、发布。发布路线已由用户于 2026-12-25 确认：**GitHub 发布**，目标为仓库 `mahocitrus/xianting`。该仓库最初为私有，后来用户同意改为公开以启用 Play online。不要再次询问路线，也不要添加 `hosted`（那是本机发布路线）。
 
 - v0.1.0 已上线，仅面向 Gizlet OS；v0.2.0 新增浏览器版。发布状态以 GitHub Actions 和 Gizlet Store 的实际验证为准。
 - 发布通过 `.github/workflows/store-ci.yml`。每次推送到 `main` 都会发布开发版；在 `main` 的历史提交上推送与版本一致的标签（例如 `v0.2.0`）会发布稳定版。CI 的 `package-web` 作业构建并测试网页包，`packages` 汇合两个目标的产物。
-- 私有仓库需要仓库所有者给 Gizlet GitHub App 授权后，Store 才能完成验证。
+- 仓库已公开，Gizlet GitHub App 已获授权。Gizlet 当前只对公开仓库开放 **Play online**；私有仓库即使有网页包也不会得到 play_url。
 - 每次推送或发布前先在本地跑完测试、项目检查和打包检查。
 - **Play online** 只是 gizlet.io 上启动浏览器版的入口，仍是离线单机机器人对战，不是联机模式。
 
