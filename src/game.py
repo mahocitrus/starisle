@@ -90,7 +90,22 @@ GEAR = (
     {"id": "leech", "name": "汲音", "glyph": "汲", "color": "#F08FB1", "desc": "伤害回复 8%", "cost": 440, "vamp": 0.08},
     {"id": "resonance", "name": "共鸣", "glyph": "鸣", "color": "#FFE59A", "desc": "攻击 +16，最大生命 +120", "cost": 540, "attack": 16, "hp": 120},
 )
-GEAR_BY_ID = {item["id"]: item for item in GEAR}
+GEAR_UPGRADES = {
+    "edge": {"id": "edge_plus", "base": "edge", "name": "破晓锋弦", "glyph": "破", "color": "#FFD479",
+             "desc": "攻击 +30", "cost": 520, "attack": 30},
+    "echo": {"id": "echo_plus", "base": "echo", "name": "回响之心", "glyph": "响", "color": "#7BD9FF",
+             "desc": "技能冷却 −18%，攻击 +8", "cost": 560, "cdr": 0.18, "attack": 8},
+    "bulwark": {"id": "bulwark_plus", "base": "bulwark", "name": "玄铁壁垒", "glyph": "垒", "color": "#DCE8EE",
+                "desc": "最大生命 +480", "cost": 560, "hp": 480},
+    "haste": {"id": "haste_plus", "base": "haste", "name": "逐风靴", "glyph": "靴", "color": "#86F0CA",
+              "desc": "移动速度 +14%", "cost": 520, "speed_pct": 0.14},
+    "leech": {"id": "leech_plus", "base": "leech", "name": "血弦", "glyph": "血", "color": "#FF7FA9",
+              "desc": "伤害回复 14%", "cost": 580, "vamp": 0.14},
+    "resonance": {"id": "resonance_plus", "base": "resonance", "name": "万籁共鸣", "glyph": "籁", "color": "#FFE59A",
+                  "desc": "攻击 +28，最大生命 +260", "cost": 720, "attack": 28, "hp": 260},
+}
+BASE_GEAR_IDS = frozenset(item["id"] for item in GEAR)
+GEAR_BY_ID = {item["id"]: item for item in (*GEAR, *GEAR_UPGRADES.values())}
 GEAR_ORDER = {
     "tank": ("bulwark", "edge", "haste", "echo", "leech", "resonance"),
     "damage": ("edge", "echo", "haste", "leech", "bulwark", "resonance"),
@@ -531,9 +546,55 @@ class Game:
                 return
             if not self.buy_gear(hero, gear_id):
                 return
+        # Once all six slots are filled, bots spend spare gold upgrading their
+        # basic gear in role order.  The human does the same from the shop.
+        for base_id in order:
+            if base_id in hero.items:
+                self.upgrade_gear(hero, base_id)
+
+    def upgrade_gear(self, hero: Hero, gear_id: str) -> bool:
+        """Upgrade one owned basic item to its advanced form, in place."""
+        upgrade = GEAR_UPGRADES.get(gear_id)
+        if upgrade is None or hero is None or gear_id not in hero.items:
+            return False
+        if upgrade["id"] in hero.items:
+            return False
+        if hero.gold + 1e-6 < upgrade["cost"]:
+            return False
+        old = GEAR_BY_ID[gear_id]
+        hero.gold -= upgrade["cost"]
+        index = hero.items.index(gear_id)
+        hero.items[index] = upgrade["id"]
+        attack = upgrade.get("attack", 0) - old.get("attack", 0)
+        if attack:
+            hero.gear_ad += attack
+            hero.attack_damage += attack
+        hp = upgrade.get("hp", 0) - old.get("hp", 0)
+        if hp:
+            hero.gear_hp += hp
+            hero.max_hp += hp
+            hero.hp = min(hero.max_hp, hero.hp + hp)
+        old_speed = old.get("speed_pct", 0.0)
+        new_speed = upgrade.get("speed_pct", 0.0)
+        if old_speed != new_speed:
+            hero.move_speed *= (1.0 + new_speed) / (1.0 + old_speed)
+        cdr = upgrade.get("cdr", 0.0) - old.get("cdr", 0.0)
+        if cdr:
+            hero.gear_cdr = max(0.0, min(0.4, hero.gear_cdr + cdr))
+        vamp = upgrade.get("vamp", 0.0) - old.get("vamp", 0.0)
+        if vamp:
+            hero.gear_vamp = max(0.0, hero.gear_vamp + vamp)
+        if hero is self.human:
+            self.add_log(f"{hero.name} 进阶 {upgrade['name']} · {upgrade['desc']}")
+            self.add_float(hero.x, hero.y - 28, f"进阶 {upgrade['name']}", (255, 226, 140), ttl=0.9, size=13)
+            self.add_particles(hero.x, hero.y, (255, 226, 140), 8, speed=100.0, ttl=0.5, size=2.7)
+            self.cue("buy")
+        return True
 
     def buy_gear(self, hero: Hero, gear_id: str) -> bool:
         """Buy one of the six items for gold; also used by the human shop."""
+        if gear_id not in BASE_GEAR_IDS:
+            return False
         item = GEAR_BY_ID.get(gear_id)
         if item is None or hero is None or gear_id in hero.items or len(hero.items) >= len(GEAR):
             return False

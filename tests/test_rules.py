@@ -11,6 +11,7 @@ from src.game import (
     CAMP_RESPAWN,
     GEAR,
     GEAR_BY_ID,
+    GEAR_UPGRADES,
     MATCH_DURATION,
     MAX_LEVEL,
     TOWER_AGGRO_SECONDS,
@@ -729,6 +730,52 @@ class DifficultyAndPracticeTests(unittest.TestCase):
         before = blue_tower.hp
         self.assertGreater(standard.deal_damage(blue_tower, 100.0, 1), 0.0)
         self.assertLess(blue_tower.hp, before)
+
+
+class GearUpgradeTests(unittest.TestCase):
+    def test_all_six_base_items_can_upgrade_once_and_apply_deltas(self):
+        g = new_game(blue=("lan", "zheng", "pan"), human_slot=0)
+        h = g.human
+        h.gold = 100000.0
+        bases = ("edge", "echo", "bulwark", "haste", "leech", "resonance")
+        for base in bases:
+            self.assertTrue(g.buy_gear(h, base))
+        old_attack = h.attack_damage
+        old_hp = h.max_hp
+        old_speed = h.move_speed
+        for base in bases:
+            self.assertTrue(g.upgrade_gear(h, base), base)
+        self.assertEqual(h.items, [f"{base}_plus" for base in bases])
+        self.assertAlmostEqual(h.attack_damage - old_attack, (30 - 14) + 8 + (28 - 16))
+        self.assertAlmostEqual(h.max_hp - old_hp, (480 - 240) + (260 - 120))
+        self.assertAlmostEqual(h.move_speed, old_speed * (1.14 / 1.08))
+        self.assertAlmostEqual(h.gear_cdr, 0.18)
+        self.assertAlmostEqual(h.gear_vamp, 0.14)
+        for base in bases:
+            self.assertFalse(g.upgrade_gear(h, base))
+        self.assertEqual(len(h.items), 6)
+
+    def test_upgrade_requires_owned_base_and_enough_gold(self):
+        g = new_game(blue=("lan", "zheng", "pan"), human_slot=0)
+        h = g.human
+        h.gold = 340.0
+        self.assertTrue(g.buy_gear(h, "edge"))
+        h.gold = 519.0
+        self.assertFalse(g.upgrade_gear(h, "edge"))
+        self.assertEqual(h.items, ["edge"])
+        h.gold = 520.0
+        self.assertTrue(g.upgrade_gear(h, "edge"))
+        self.assertEqual(h.items, ["edge_plus"])
+        self.assertAlmostEqual(h.gold, 0.0)
+        self.assertFalse(g.upgrade_gear(h, "echo"))
+
+    def test_bots_upgrade_their_gear_when_rich(self):
+        g = new_game(blue=("lan", "zheng", "pan"), human_slot=0)
+        bot = g.blue_heroes[1]
+        bot.gold = 100000.0
+        g.auto_buy(bot)
+        self.assertEqual(len(bot.items), 6)
+        self.assertTrue(all(item.endswith("_plus") for item in bot.items), bot.items)
 
 
 class AnnouncementTests(unittest.TestCase):

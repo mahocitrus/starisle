@@ -209,6 +209,13 @@ class HeadlessUITests(unittest.TestCase):
         self.assertEqual(h.items, ["edge", "echo"])
         self.assertAlmostEqual(h.gold, 260.0)
         self.assertEqual(g.time, 0.0)
+        h.gold = 600.0
+        app.handle_input(InputFrame((0.0, 0.0), set(), set(), ["left"], None, (0.0, 0.0)), 0.016)
+        self.assertEqual(app.shop_selected, 0)
+        app.handle_input(frame(pressed={"A"}), 0.016)
+        self.assertEqual(h.items, ["edge_plus", "echo"])
+        self.assertAlmostEqual(h.gold, 80.0)
+        app.draw()
         app.handle_input(frame(pressed={"B"}), 0.016)
         self.assertTrue(app.pause_open)
         self.assertFalse(app.shop_open)

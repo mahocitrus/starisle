@@ -23,6 +23,7 @@ from .game import (
     DIFFICULTY_LABELS,
     GEAR,
     GEAR_BY_ID,
+    GEAR_UPGRADES,
     MATCH_DURATION,
     MAX_LEVEL,
     TOWER_POSITIONS,
@@ -566,7 +567,7 @@ class App:
             ("成长：升级二选一，金币自由出装", [
                 "获得升级点后，方向键选择技能强化、A 确认。每个技能最多升级 3 次，第 3 次是专属质变。",
                 "英雄在 1 级时拥有一个常驻被动，选人画面会显示说明；升级不会改变最大生命值。",
-                "金币足够时，START → 装备商店 → 方向键选择 → A 购买。六件装备不限顺序，买入立即生效。",
+                "金币足够时，START → 装备商店 → 方向键选择 → A 购买。六件装备不限顺序；已拥有的装备再按 A 可花金币进阶，立即生效。",
                 "每个英雄都能打任何位置：分路决定起点，角色决定机器人队友的自动出装顺序。",
             ]),
         ]
@@ -812,7 +813,15 @@ class App:
                 self.shop_selected = (self.shop_selected + 2) % n
         if "A" in inp.pressed or clicked is not None:
             gear_id = GEAR[self.shop_selected]["id"]
-            if g.buy_gear(human, gear_id):
+            upgrade = GEAR_UPGRADES.get(gear_id)
+            if upgrade is not None and upgrade["id"] in human.items:
+                self.audio.play("ui_back")
+            elif gear_id in human.items:
+                if g.upgrade_gear(human, gear_id):
+                    self._play_game_cues(g)
+                else:
+                    self.audio.play("ui_back")
+            elif g.buy_gear(human, gear_id):
                 self._play_game_cues(g)
             else:
                 self.audio.play("ui_back")
@@ -981,7 +990,7 @@ class App:
         for line in controls:
             self._draw_text(s, line, 18, MUTED, (CANVAS_W // 2, y), False, "center")
             y += 25
-        self._draw_text(s, "v0.11 · 新手指南／音效开关／目标播报 · 全技能专属质变 · 队友与对手由 bot 控制", 16, "#7896A8", (CANVAS_W // 2, 700), False, "center")
+        self._draw_text(s, "v0.12 · 装备进阶 · 全技能专属质变／被动／商店／新手指南 · 队友与对手由 bot 控制", 16, "#7896A8", (CANVAS_W // 2, 700), False, "center")
 
     def _hero_emblem(self, surf: pygame.Surface, cx: int, cy: int, r: int, key: str, ring=None, dim: bool = False) -> None:
         data = HEROES[key]
@@ -1494,7 +1503,16 @@ class App:
         # Hero panel
         self._hero_emblem(s, 47, 684, 25, h.key)
         self._draw_text(s, f"{h.name} · {h.title}", 21, TEXT, (82, 651), True)
-        can_buy = any(gear["id"] not in h.items and h.gold + 1e-6 >= gear["cost"] for gear in GEAR)
+        can_buy = any(
+            gear["id"] not in h.items
+            and GEAR_UPGRADES[gear["id"]]["id"] not in h.items
+            and h.gold + 1e-6 >= gear["cost"]
+            for gear in GEAR
+        )
+        can_buy = can_buy or any(
+            base_id in h.items and h.gold + 1e-6 >= upgrade["cost"]
+            for base_id, upgrade in GEAR_UPGRADES.items()
+        )
         self._draw_text(s, f"金币 {int(h.gold)}", 14, GOLD if can_buy else GOLD_LIGHT, (322, 650), True, "topright")
         for i in range(6):
             slot = pygame.Rect(198 + i * 20, 667, 17, 14)
@@ -1613,34 +1631,56 @@ class App:
         panel = pygame.Rect(54, 24, 852, 672)
         self._panel(s, panel, fill="#08141D", outline=LINE_BRIGHT, radius=24, width=2)
         self._draw_text(s, "装备商店", 38, GOLD_LIGHT, (CANVAS_W // 2, 58), True, "center")
-        self._draw_text(s, f"{h.name} · 金币 {int(h.gold)} · 已购 {len(h.items)}/6 · 对局暂停中", 18, MUTED, (CANVAS_W // 2, 99), False, "center")
+        upgraded_count = sum(1 for upgrade in GEAR_UPGRADES.values() if upgrade["id"] in h.items)
+        self._draw_text(
+            s,
+            f"{h.name} · 金币 {int(h.gold)} · 已购 {len(h.items)}/6 · 已进阶 {upgraded_count}/6 · 对局暂停中",
+            18,
+            MUTED,
+            (CANVAS_W // 2, 99),
+            False,
+            "center",
+        )
         rects = self._shop_card_rects()
         for i, (gear, rect) in enumerate(zip(GEAR, rects)):
             selected = i == self.shop_selected
-            owned = gear["id"] in h.items
+            upgrade = GEAR_UPGRADES[gear["id"]]
+            base_owned = gear["id"] in h.items
+            upgraded = upgrade["id"] in h.items
+            owned = base_owned or upgraded
+            shown = upgrade if upgraded else gear
             affordable = h.gold + 1e-6 >= gear["cost"]
+            can_upgrade = h.gold + 1e-6 >= upgrade["cost"]
             fill = "#1A3140" if selected else PANEL
             edge = GOLD if selected else (GREEN if owned else LINE_BRIGHT)
             self._panel(s, rect, fill=fill, outline=edge, radius=14, width=3 if selected else 2)
             gx, gy = rect.x + 42, rect.y + 46
             pygame.draw.circle(s, rgb("#0B1923"), (gx, gy), 27)
-            pygame.draw.circle(s, rgb(gear["color"]), (gx, gy), 27, 2)
-            self._draw_text(s, gear["glyph"], 25, gear["color"], (gx, gy), True, "center")
-            self._draw_text(s, gear["name"], 27, TEXT, (rect.x + 80, rect.y + 17), True)
-            self._draw_text(s, gear["desc"], 17, "#BFD6E3", (rect.x + 80, rect.y + 56), False)
-            if owned:
-                status, status_col = "已拥有", GREEN
+            pygame.draw.circle(s, rgb(shown["color"]), (gx, gy), 27, 2)
+            self._draw_text(s, shown["glyph"], 25, shown["color"], (gx, gy), True, "center")
+            self._draw_text(s, shown["name"], 27, TEXT, (rect.x + 80, rect.y + 17), True)
+            self._draw_text(s, shown["desc"], 17, "#BFD6E3", (rect.x + 80, rect.y + 56), False)
+            if upgraded:
+                status, status_col = "已进阶", GREEN
+            elif base_owned:
+                status, status_col = "可进阶", GREEN
             elif affordable:
                 status, status_col = f"{gear['cost']} 金", GOLD_LIGHT
             else:
                 status, status_col = f"{gear['cost']} 金", "#7E97A7"
             self._draw_text(s, status, 19, status_col, (rect.right - 16, rect.y + 18), True, "topright")
-            if selected and owned:
-                self._draw_text(s, "不可重复购买", 13, MUTED, (rect.x + 80, rect.y + 91), False)
-            elif selected and not affordable:
-                self._draw_text(s, f"还差 {int(gear['cost'] - h.gold + 0.999)} 金", 13, "#B68D78", (rect.x + 80, rect.y + 91), False)
-        self._draw_text(s, "十字键选择 · A 购买 · B 返回暂停选单", 18, GOLD_LIGHT, (CANVAS_W // 2, 644), True, "center")
-        self._draw_text(s, "六个装备槽可自由搭配 · 买下立即生效 · 对局保持暂停", 15, MUTED, (CANVAS_W // 2, 674), False, "center")
+            if selected:
+                if upgraded:
+                    self._draw_text(s, "已达最高阶", 13, MUTED, (rect.x + 80, rect.y + 91), False)
+                elif base_owned:
+                    text = f"A 进阶 {upgrade['name']} · {upgrade['cost']} 金"
+                    self._draw_text(s, text, 13, GOLD_LIGHT if can_upgrade else "#B68D78", (rect.x + 80, rect.y + 91), False)
+                elif affordable:
+                    self._draw_text(s, "A 购买", 13, GOLD_LIGHT, (rect.x + 80, rect.y + 91), False)
+                else:
+                    self._draw_text(s, f"还差 {int(gear['cost'] - h.gold + 0.999)} 金", 13, "#B68D78", (rect.x + 80, rect.y + 91), False)
+        self._draw_text(s, "方向键选择 · A 购买／进阶 · B 返回暂停选单", 18, GOLD_LIGHT, (CANVAS_W // 2, 644), True, "center")
+        self._draw_text(s, "每件基础装备可进阶一次 · 买下立即生效 · 对局保持暂停", 15, MUTED, (CANVAS_W // 2, 674), False, "center")
 
     def _draw_upgrade_overlay(self) -> None:
         s = self.canvas
