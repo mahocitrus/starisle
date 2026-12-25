@@ -6,12 +6,13 @@ use xianting_sim::world::{
     MatchOutcome, SimWorld, BOSS_SPAWN_TICKS, MATCH_DURATION_TICKS, TICK_RATE,
 };
 
+use crate::i18n::{hero_name, Lang, UiFont};
 use crate::render_entities::{
-    hero_ascii_tag, VfxState, COLOR_RANGE_ATTACK, COLOR_RANGE_S1, COLOR_RANGE_S2, COLOR_RANGE_S3,
+    VfxState, COLOR_RANGE_ATTACK, COLOR_RANGE_S1, COLOR_RANGE_S2, COLOR_RANGE_S3,
 };
 
-/// Draws the responsive HUD designed for both compact Web/handheld viewports (508x286, 640x480)
-/// and desktop widescreen (960x720, 1280x720) with ZERO overlapping elements.
+/// Draws the responsive bilingual HUD designed for both compact Web/handheld viewports
+/// (508x286, 640x480) and desktop widescreen (960x720, 1280x720) with ZERO overlapping elements.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_hud(
     d: &mut RaylibDrawHandle<'_>,
@@ -23,31 +24,39 @@ pub fn draw_hud(
     cam_rect: (f32, f32, f32, f32),
     sw: i32,
     sh: i32,
+    font: &UiFont,
+    lang: Lang,
 ) {
     let compact = sw < 680 || sh < 420;
     let h = &world.heroes[player_idx];
 
     // 1. Top-Center Ancient Stars-style Scoreboard (Blue Kills | Clock | Red Kills + Boss pill)
-    draw_top_scoreboard(d, world, sw, compact);
+    draw_top_scoreboard(d, world, sw, compact, font, lang);
 
     // 2. Top-Right Live Tactical Minimap (shows exact octagonal twin-lane map + all units + viewport)
     draw_minimap(d, world, player_idx, cam_rect, sw, compact);
 
     // 3. Top-Left Compact Hero Status Card (Hero + Lv + HP/MaxHP + K/D + SP badge)
-    draw_player_badge(d, h, compact);
+    draw_player_badge(d, h, compact, font, lang);
 
     // 4. Event Toast Banner (Hero Slain / Tower Destroyed / Boss Spawned)
     if vfx.banner_timer > 0.0 && !vfx.banner_text.is_empty() {
         let alpha = (vfx.banner_timer.min(0.6) / 0.6 * 235.0) as u8;
-        let fs = if compact { 12 } else { 16 };
-        let tw = d.measure_text(&vfx.banner_text, fs);
+        let fs = if compact { 13 } else { 17 };
+        let tw = font.measure_text(&vfx.banner_text, fs);
         let bw = tw + 28;
-        let bh = if compact { 22 } else { 28 };
+        let bh = if compact { 24 } else { 30 };
         let bx = (sw - bw) / 2;
         let by = if compact { 44 } else { 58 };
         d.draw_rectangle(bx, by, bw, bh, Color::new(14, 18, 26, alpha));
-        d.draw_rectangle_lines(bx, by, bw, bh, Color::new(vfx.banner_color.r, vfx.banner_color.g, vfx.banner_color.b, alpha));
-        d.draw_text(
+        d.draw_rectangle_lines(
+            bx,
+            by,
+            bw,
+            bh,
+            Color::new(vfx.banner_color.r, vfx.banner_color.g, vfx.banner_color.b, alpha),
+        );
+        font.draw_text(
             &vfx.banner_text,
             bx + 14,
             by + (bh - fs) / 2,
@@ -58,116 +67,196 @@ pub fn draw_hud(
 
     // 4b. Opening Match Start Countdown (all 6 heroes depart from home base together)
     if world.outcome == MatchOutcome::Ongoing && world.tick < 155 {
-        let (msg, col) = if world.tick < 60 {
-            ("DEPLOY FROM BASE: 2", Color::GOLD)
-        } else if world.tick < 120 {
-            ("DEPLOY FROM BASE: 1", Color::GOLD)
-        } else {
-            ("FIGHT!", Color::new(92, 248, 168, 255))
+        let (msg, col) = match lang {
+            Lang::Zh => {
+                if world.tick < 60 {
+                    ("基地集结出发：2", Color::GOLD)
+                } else if world.tick < 120 {
+                    ("基地集结出发：1", Color::GOLD)
+                } else {
+                    ("全军出击！", Color::new(92, 248, 168, 255))
+                }
+            }
+            Lang::En => {
+                if world.tick < 60 {
+                    ("DEPLOY FROM BASE: 2", Color::GOLD)
+                } else if world.tick < 120 {
+                    ("DEPLOY FROM BASE: 1", Color::GOLD)
+                } else {
+                    ("FIGHT!", Color::new(92, 248, 168, 255))
+                }
+            }
         };
-        let fs = if compact { 16 } else { 26 };
-        let tw = d.measure_text(msg, fs);
+        let fs = if compact { 17 } else { 26 };
+        let tw = font.measure_text(msg, fs);
         let bw = tw + 34;
-        let bh = if compact { 30 } else { 44 };
+        let bh = if compact { 32 } else { 46 };
         let bx = (sw - bw) / 2;
         let by = sh / 2 - bh / 2 - if compact { 26 } else { 48 };
         d.draw_rectangle(bx, by, bw, bh, Color::new(12, 18, 28, 220));
         d.draw_rectangle_lines(bx, by, bw, bh, col);
-        d.draw_text(msg, (sw - tw) / 2, by + (bh - fs) / 2, fs, col);
+        font.draw_text(msg, (sw - tw) / 2, by + (bh - fs) / 2, fs, col);
     }
 
     // 5. Respawn Banner when player hero is dead
     if !h.alive && world.outcome == MatchOutcome::Ongoing {
         let secs = (h.respawn_ticks as f32 / TICK_RATE as f32).ceil() as i32;
-        let msg = format!("RESPAWNING IN {}s", secs.max(1));
-        let fs = if compact { 14 } else { 20 };
-        let tw = d.measure_text(&msg, fs);
+        let msg = match lang {
+            Lang::Zh => format!("复活倒计时：{} 秒", secs.max(1)),
+            Lang::En => format!("RESPAWNING IN {}s", secs.max(1)),
+        };
+        let fs = if compact { 15 } else { 20 };
+        let tw = font.measure_text(&msg, fs);
         let bw = tw + 30;
         let bh = if compact { 28 } else { 38 };
         d.draw_rectangle((sw - bw) / 2, sh / 2 - bh / 2, bw, bh, Color::new(120, 22, 24, 215));
-        d.draw_rectangle_lines((sw - bw) / 2, sh / 2 - bh / 2, bw, bh, Color::new(255, 190, 120, 235));
-        d.draw_text(&msg, (sw - tw) / 2, sh / 2 - fs / 2, fs, Color::RAYWHITE);
+        d.draw_rectangle_lines(
+            (sw - bw) / 2,
+            sh / 2 - bh / 2,
+            bw,
+            bh,
+            Color::new(255, 190, 120, 235),
+        );
+        font.draw_text(&msg, (sw - tw) / 2, sh / 2 - fs / 2, fs, Color::RAYWHITE);
     }
 
     // 6. Bottom-Center Tactile Skill Deck (S1 / S2 / S3 + compact Attack/Range indicator)
-    let deck_top = draw_bottom_skill_deck(d, h, sw, sh, compact);
+    let deck_top = draw_bottom_skill_deck(d, h, sw, sh, compact, font, lang);
 
     // 7. Non-Pausing Live Upgrade Popup (above skill deck, never clips on 508x286)
     if let Some(popup) = pad.active_upgrade() {
         let spec = hero_spec(h.id);
         let tier = h.upgrades[popup.skill_slot].tier;
+        let sk_spec = &spec.skills[popup.skill_slot];
         let pair = match tier {
-            0 => &spec.skills[popup.skill_slot].tier1,
-            1 => &spec.skills[popup.skill_slot].tier2,
-            _ => &spec.skills[popup.skill_slot].tier3,
+            0 => &sk_spec.tier1,
+            1 => &sk_spec.tier2,
+            _ => &sk_spec.tier3,
         };
-        let pw = if compact { (sw - 24).min(320) } else { 368 };
-        let ph = if compact { 66 } else { 86 };
+        let pw = if compact { (sw - 24).min(340) } else { 392 };
+        let ph = if compact { 68 } else { 88 };
         let px = (sw - pw) / 2;
         let py = deck_top - ph - 8;
         d.draw_rectangle(px, py, pw, ph, Color::new(14, 20, 30, 242));
         d.draw_rectangle_lines(px, py, pw, ph, Color::GOLD);
 
-        let left_col = if popup.selected == Some(UpgradeChoice::Left) { Color::GOLD } else { Color::LIGHTGRAY };
-        let right_col = if popup.selected == Some(UpgradeChoice::Right) { Color::GOLD } else { Color::LIGHTGRAY };
+        let left_col = if popup.selected == Some(UpgradeChoice::Left) {
+            Color::GOLD
+        } else {
+            Color::LIGHTGRAY
+        };
+        let right_col = if popup.selected == Some(UpgradeChoice::Right) {
+            Color::GOLD
+        } else {
+            Color::LIGHTGRAY
+        };
         let half_w = (pw - 26) / 2;
-        let box_y = py + if compact { 20 } else { 26 };
+        let box_y = py + if compact { 21 } else { 27 };
         let box_h = if compact { 28 } else { 36 };
         d.draw_rectangle(px + 8, box_y, half_w, box_h, Color::new(24, 34, 48, 220));
         d.draw_rectangle(px + 18 + half_w, box_y, half_w, box_h, Color::new(24, 34, 48, 220));
         d.draw_rectangle_lines(px + 8, box_y, half_w, box_h, left_col);
         d.draw_rectangle_lines(px + 18 + half_w, box_y, half_w, box_h, right_col);
 
-        let title_fs = if compact { 11 } else { 14 };
-        let opt_fs = if compact { 11 } else { 14 };
-        d.draw_text(
-            &format!("UPGRADE S{} -> T{} (LIVE)", popup.skill_slot + 1, tier + 1),
-            px + 10,
-            py + 5,
-            title_fs,
-            Color::GOLD,
+        let title_fs = if compact { 12 } else { 15 };
+        let opt_fs = if compact { 12 } else { 14 };
+        let title_str = match lang {
+            Lang::Zh => format!("升级「{}」-> {}阶（实时不暂停）", sk_spec.name, tier + 1),
+            Lang::En => format!("UPGRADE S{} -> T{} (LIVE)", popup.skill_slot + 1, tier + 1),
+        };
+        font.draw_text(&title_str, px + 10, py + 4, title_fs, Color::GOLD);
+
+        let left_str = match lang {
+            Lang::Zh => format!("< 左：{}", pair[0].name),
+            Lang::En => format!("< L: {}", pair[0].code),
+        };
+        let right_str = match lang {
+            Lang::Zh => format!("右：{} >", pair[1].name),
+            Lang::En => format!("R: {} >", pair[1].code),
+        };
+        font.draw_text(&left_str, px + 14, box_y + (box_h - opt_fs) / 2, opt_fs, left_col);
+        font.draw_text(
+            &right_str,
+            px + 24 + half_w,
+            box_y + (box_h - opt_fs) / 2,
+            opt_fs,
+            right_col,
         );
-        d.draw_text(&format!("< L: {}", pair[0].code), px + 16, box_y + (box_h - opt_fs) / 2, opt_fs, left_col);
-        d.draw_text(&format!("R: {} >", pair[1].code), px + 26 + half_w, box_y + (box_h - opt_fs) / 2, opt_fs, right_col);
         if !compact {
-            d.draw_text("Release to Confirm | Center = Cancel", px + 56, py + 68, 12, Color::GRAY);
+            let hint = match lang {
+                Lang::Zh => "松开确认升级 | 居中松开取消",
+                Lang::En => "Release to Confirm | Center = Cancel",
+            };
+            let hw = font.measure_text(hint, 13);
+            font.draw_text(hint, px + (pw - hw) / 2, py + 68, 13, Color::GRAY);
         }
     }
 
     // 8. Non-Pausing Overlay Menu (Start / Esc)
     if show_overlay_menu {
-        let mw = if compact { 250 } else { 300 };
-        let mh = if compact { 82 } else { 98 };
+        let mw = if compact { 268 } else { 328 };
+        let mh = if compact { 98 } else { 118 };
         let mx = (sw - mw) / 2;
         let my = if compact { 48 } else { 64 };
-        d.draw_rectangle(mx, my, mw, mh, Color::new(12, 16, 24, 236));
+        d.draw_rectangle(mx, my, mw, mh, Color::new(12, 16, 24, 238));
         d.draw_rectangle_lines(mx, my, mw, mh, Color::SKYBLUE);
-        let fs = if compact { 11 } else { 13 };
-        d.draw_text("MENU (LIVE - NO PAUSE)", mx + 14, my + 8, fs, Color::SKYBLUE);
-        d.draw_text("1/2/3 or Select: Switch Hero", mx + 14, my + 26, fs, Color::RAYWHITE);
-        d.draw_text("R: Rematch | M: Main Menu / BP", mx + 14, my + 44, fs, Color::GOLD);
-        d.draw_text("Esc / Start: Close Overlay", mx + 14, my + 62, fs, Color::LIGHTGRAY);
+        let fs = if compact { 12 } else { 14 };
+        let step = if compact { 18 } else { 21 };
+        match lang {
+            Lang::Zh => {
+                font.draw_text("战局菜单（实时不暂停）", mx + 14, my + 8, fs, Color::SKYBLUE);
+                font.draw_text("1/2/3 或 Select：切换操控英雄", mx + 14, my + 8 + step, fs, Color::RAYWHITE);
+                font.draw_text("R：同阵容重开 | M：返回主菜单", mx + 14, my + 8 + step * 2, fs, Color::GOLD);
+                font.draw_text("T：切换语言（中文 / EN）", mx + 14, my + 8 + step * 3, fs, Color::new(112, 236, 178, 255));
+                font.draw_text("Esc / Start：关闭菜单", mx + 14, my + 8 + step * 4, fs, Color::LIGHTGRAY);
+            }
+            Lang::En => {
+                font.draw_text("MENU (LIVE - NO PAUSE)", mx + 14, my + 8, fs, Color::SKYBLUE);
+                font.draw_text("1/2/3 or Select: Switch Hero", mx + 14, my + 8 + step, fs, Color::RAYWHITE);
+                font.draw_text("R: Rematch | M: Main Menu / BP", mx + 14, my + 8 + step * 2, fs, Color::GOLD);
+                font.draw_text("T: Switch Language (ZH / EN)", mx + 14, my + 8 + step * 3, fs, Color::new(112, 236, 178, 255));
+                font.draw_text("Esc / Start: Close Overlay", mx + 14, my + 8 + step * 4, fs, Color::LIGHTGRAY);
+            }
+        }
     }
 
     // 9. Victory / Defeat Overlay
     if world.outcome != MatchOutcome::Ongoing {
-        let (msg, col) = match world.outcome {
-            MatchOutcome::Winner(Team::Blue) => ("BLUE VICTORY!  (R: Rematch | M: Menu)", Color::new(96, 214, 255, 255)),
-            MatchOutcome::Winner(Team::Red) => ("RED VICTORY!  (R: Rematch | M: Menu)", Color::new(255, 108, 108, 255)),
-            MatchOutcome::Draw => ("MATCH DRAW!  (R: Rematch | M: Menu)", Color::GOLD),
-            MatchOutcome::Ongoing => ("", Color::GOLD),
+        let (msg, col) = match (world.outcome, lang) {
+            (MatchOutcome::Winner(Team::Blue), Lang::Zh) => {
+                ("蓝方胜利！（R：再战 | M：主菜单）", Color::new(96, 214, 255, 255))
+            }
+            (MatchOutcome::Winner(Team::Red), Lang::Zh) => {
+                ("红方胜利！（R：再战 | M：主菜单）", Color::new(255, 108, 108, 255))
+            }
+            (MatchOutcome::Draw, Lang::Zh) => ("平局！（R：再战 | M：主菜单）", Color::GOLD),
+            (MatchOutcome::Winner(Team::Blue), Lang::En) => {
+                ("BLUE VICTORY!  (R: Rematch | M: Menu)", Color::new(96, 214, 255, 255))
+            }
+            (MatchOutcome::Winner(Team::Red), Lang::En) => {
+                ("RED VICTORY!  (R: Rematch | M: Menu)", Color::new(255, 108, 108, 255))
+            }
+            (MatchOutcome::Draw, Lang::En) => ("MATCH DRAW!  (R: Rematch | M: Menu)", Color::GOLD),
+            (MatchOutcome::Ongoing, _) => ("", Color::GOLD),
         };
-        let fs = if compact { 15 } else { 20 };
-        let tw = d.measure_text(msg, fs);
+        let fs = if compact { 15 } else { 21 };
+        let tw = font.measure_text(msg, fs);
         let bw = tw + 36;
         let bh = if compact { 40 } else { 54 };
         d.draw_rectangle((sw - bw) / 2, sh / 2 - bh / 2, bw, bh, Color::new(12, 16, 24, 240));
         d.draw_rectangle_lines((sw - bw) / 2, sh / 2 - bh / 2, bw, bh, col);
-        d.draw_text(msg, (sw - tw) / 2, sh / 2 - fs / 2, fs, col);
+        font.draw_text(msg, (sw - tw) / 2, sh / 2 - fs / 2, fs, col);
     }
 }
 
-fn draw_top_scoreboard(d: &mut RaylibDrawHandle<'_>, world: &SimWorld, sw: i32, compact: bool) {
+fn draw_top_scoreboard(
+    d: &mut RaylibDrawHandle<'_>,
+    world: &SimWorld,
+    sw: i32,
+    compact: bool,
+    font: &UiFont,
+    lang: Lang,
+) {
     let blue_kills: u16 = world.heroes.iter().filter(|h| h.team == Team::Blue).map(|h| h.kills).sum();
     let red_kills: u16 = world.heroes.iter().filter(|h| h.team == Team::Red).map(|h| h.kills).sum();
     let blue_towers = world.towers.iter().filter(|t| t.team == Team::Blue && t.alive).count();
@@ -177,15 +266,27 @@ fn draw_top_scoreboard(d: &mut RaylibDrawHandle<'_>, world: &SimWorld, sw: i32, 
     let clock = format!("{:02}:{:02}", rem_sec / 60, rem_sec % 60);
 
     let boss_tag = if world.boss.alive {
-        "BOSS LIVE!".to_string()
+        match lang {
+            Lang::Zh => "首领已刷新！".to_string(),
+            Lang::En => "BOSS LIVE!".to_string(),
+        }
     } else if world.tick < BOSS_SPAWN_TICKS[0] {
         let s = (BOSS_SPAWN_TICKS[0] - world.tick) / TICK_RATE;
-        format!("BOSS {:02}:{:02}", s / 60, s % 60)
+        match lang {
+            Lang::Zh => format!("首领 {:02}:{:02}", s / 60, s % 60),
+            Lang::En => format!("BOSS {:02}:{:02}", s / 60, s % 60),
+        }
     } else if world.tick < BOSS_SPAWN_TICKS[1] {
         let s = (BOSS_SPAWN_TICKS[1] - world.tick) / TICK_RATE;
-        format!("BOSS2 {:02}:{:02}", s / 60, s % 60)
+        match lang {
+            Lang::Zh => format!("二号首领 {:02}:{:02}", s / 60, s % 60),
+            Lang::En => format!("BOSS2 {:02}:{:02}", s / 60, s % 60),
+        }
     } else {
-        "BOSS DONE".to_string()
+        match lang {
+            Lang::Zh => "首领已结束".to_string(),
+            Lang::En => "BOSS DONE".to_string(),
+        }
     };
 
     let pw = if compact { 166 } else { 228 };
@@ -196,68 +297,86 @@ fn draw_top_scoreboard(d: &mut RaylibDrawHandle<'_>, world: &SimWorld, sw: i32, 
     d.draw_rectangle(px, py, pw, ph, Color::new(14, 20, 28, 224));
     d.draw_rectangle_lines(px, py, pw, ph, Color::new(112, 134, 158, 210));
 
-    let fs = if compact { 12 } else { 16 };
+    let fs = if compact { 13 } else { 17 };
     let ty = py + (ph - fs) / 2;
 
     // Blue tower pips + kills
     for i in 0..2 {
-        let c = if i < blue_towers { Color::new(72, 178, 255, 255) } else { Color::new(48, 56, 68, 255) };
+        let c = if i < blue_towers {
+            Color::new(72, 178, 255, 255)
+        } else {
+            Color::new(48, 56, 68, 255)
+        };
         d.draw_rectangle(px + 8 + i as i32 * 9, py + ph / 2 - 3, 6, 6, c);
     }
-    d.draw_text(&blue_kills.to_string(), px + 32, ty, fs, Color::new(98, 198, 255, 255));
+    font.draw_text(&blue_kills.to_string(), px + 32, ty, fs, Color::new(98, 198, 255, 255));
 
     // Center remaining match clock
-    let cw = d.measure_text(&clock, fs);
-    d.draw_text(&clock, px + (pw - cw) / 2, ty, fs, Color::RAYWHITE);
+    let cw = font.measure_text(&clock, fs);
+    font.draw_text(&clock, px + (pw - cw) / 2, ty, fs, Color::RAYWHITE);
 
     // Red kills + tower pips
     let rk_str = red_kills.to_string();
-    let rkw = d.measure_text(&rk_str, fs);
-    d.draw_text(&rk_str, px + pw - 32 - rkw, ty, fs, Color::new(255, 108, 108, 255));
+    let rkw = font.measure_text(&rk_str, fs);
+    font.draw_text(&rk_str, px + pw - 32 - rkw, ty, fs, Color::new(255, 108, 108, 255));
     for i in 0..2 {
-        let c = if i < red_towers { Color::new(248, 88, 88, 255) } else { Color::new(48, 56, 68, 255) };
+        let c = if i < red_towers {
+            Color::new(248, 88, 88, 255)
+        } else {
+            Color::new(48, 56, 68, 255)
+        };
         d.draw_rectangle(px + pw - 22 + i as i32 * 9, py + ph / 2 - 3, 6, 6, c);
     }
 
     // Compact Boss timer pill right under scoreboard
-    let bfs = if compact { 10 } else { 12 };
-    let btw = d.measure_text(&boss_tag, bfs);
+    let bfs = if compact { 11 } else { 13 };
+    let btw = font.measure_text(&boss_tag, bfs);
     let bpw = btw + 14;
-    let bph = if compact { 14 } else { 18 };
+    let bph = if compact { 16 } else { 20 };
     let bpx = (sw - bpw) / 2;
     let bpy = py + ph + 2;
-    let bcol = if world.boss.alive { Color::new(236, 128, 255, 255) } else { Color::new(238, 198, 96, 255) };
+    let bcol = if world.boss.alive {
+        Color::new(236, 128, 255, 255)
+    } else {
+        Color::new(238, 198, 96, 255)
+    };
     d.draw_rectangle(bpx, bpy, bpw, bph, Color::new(20, 16, 28, 215));
     d.draw_rectangle_lines(bpx, bpy, bpw, bph, Color::new(bcol.r, bcol.g, bcol.b, 180));
-    d.draw_text(&boss_tag, bpx + 7, bpy + (bph - bfs) / 2, bfs, bcol);
+    font.draw_text(&boss_tag, bpx + 7, bpy + (bph - bfs) / 2, bfs, bcol);
 }
 
-fn draw_player_badge(d: &mut RaylibDrawHandle<'_>, h: &xianting_sim::world::HeroEntity, compact: bool) {
-    let bw = if compact { 132 } else { 196 };
-    let bh = if compact { 34 } else { 46 };
+fn draw_player_badge(
+    d: &mut RaylibDrawHandle<'_>,
+    h: &xianting_sim::world::HeroEntity,
+    compact: bool,
+    font: &UiFont,
+    lang: Lang,
+) {
+    let bw = if compact { 138 } else { 204 };
+    let bh = if compact { 35 } else { 48 };
     let bx = 6;
     let by = 4;
 
     d.draw_rectangle(bx, by, bw, bh, Color::new(14, 20, 28, 220));
     d.draw_rectangle_lines(bx, by, bw, bh, Color::new(72, 224, 174, 200));
 
-    let fs = if compact { 10 } else { 13 };
-    let head = format!("{} Lv.{}  {}/{}", hero_ascii_tag(h.id), h.level, h.kills, h.deaths);
-    d.draw_text(&head, bx + 6, by + 4, fs, Color::RAYWHITE);
+    let fs = if compact { 11 } else { 14 };
+    let head = format!("{} Lv.{}  {}/{}", hero_name(h.id, lang), h.level, h.kills, h.deaths);
+    font.draw_text(&head, bx + 6, by + 4, fs, Color::RAYWHITE);
 
     // SP badge on right side of hero card
     if h.skill_points > 0 {
         let sp = format!("+{}", h.skill_points);
-        let spw = d.measure_text(&sp, fs) + 8;
+        let spw = font.measure_text(&sp, fs) + 8;
         d.draw_rectangle(bx + bw - spw - 4, by + 3, spw, fs + 3, Color::GOLD);
-        d.draw_text(&sp, bx + bw - spw, by + 4, fs, Color::BLACK);
+        font.draw_text(&sp, bx + bw - spw, by + 4, fs, Color::BLACK);
     }
 
     // HP bar inside badge
     let bar_x = bx + 6;
-    let bar_y = by + if compact { 18 } else { 23 };
+    let bar_y = by + if compact { 19 } else { 24 };
     let bar_w = bw - 12;
-    let bar_h = if compact { 10 } else { 14 };
+    let bar_h = if compact { 11 } else { 15 };
     d.draw_rectangle(bar_x, bar_y, bar_w, bar_h, Color::new(28, 34, 42, 240));
     let fill = ((bar_w as f32) * (h.hp / h.max_hp).clamp(0.0, 1.0)) as i32;
     d.draw_rectangle(bar_x, bar_y, fill, bar_h, Color::new(62, 214, 146, 255));
@@ -266,9 +385,9 @@ fn draw_player_badge(d: &mut RaylibDrawHandle<'_>, h: &xianting_sim::world::Hero
         d.draw_rectangle(bar_x, bar_y, sw_bar, 3, Color::WHITE);
     }
     let hp_txt = format!("{}/{}", h.hp as i32, h.max_hp as i32);
-    let hfs = if compact { 9 } else { 11 };
-    let htw = d.measure_text(&hp_txt, hfs);
-    d.draw_text(&hp_txt, bar_x + (bar_w - htw) / 2, bar_y + (bar_h - hfs) / 2, hfs, Color::BLACK);
+    let hfs = if compact { 10 } else { 12 };
+    let htw = font.measure_text(&hp_txt, hfs);
+    font.draw_text(&hp_txt, bar_x + (bar_w - htw) / 2, bar_y + (bar_h - hfs) / 2, hfs, Color::BLACK);
 }
 
 fn draw_minimap(
@@ -306,7 +425,12 @@ fn draw_minimap(
         let wps = world.map.lane_waypoints(Team::Blue, lane);
         let pts = [world.map.core_pos(Team::Blue), wps[0], wps[1], wps[2], wps[3], wps[4], wps[5]];
         for seg in pts.windows(2) {
-            d.draw_line_ex(to_mm(seg[0].x, seg[0].y), to_mm(seg[1].x, seg[1].y), if compact { 2.5 } else { 3.5 }, Color::new(152, 144, 112, 220));
+            d.draw_line_ex(
+                to_mm(seg[0].x, seg[0].y),
+                to_mm(seg[1].x, seg[1].y),
+                if compact { 2.5 } else { 3.5 },
+                Color::new(152, 144, 112, 220),
+            );
         }
     }
 
@@ -347,7 +471,11 @@ fn draw_minimap(
             continue;
         }
         let p = to_mm(c_ent.pos.x, c_ent.pos.y);
-        let c = if c_ent.team == Team::Blue { Color::new(96, 206, 255, 255) } else { Color::new(255, 96, 96, 255) };
+        let c = if c_ent.team == Team::Blue {
+            Color::new(96, 206, 255, 255)
+        } else {
+            Color::new(255, 96, 96, 255)
+        };
         d.draw_circle(p.x as i32, p.y as i32, if compact { 3.5 } else { 4.5 }, c);
     }
 
@@ -385,10 +513,13 @@ fn draw_bottom_skill_deck(
     sw: i32,
     sh: i32,
     compact: bool,
+    font: &UiFont,
+    lang: Lang,
 ) -> i32 {
-    let card_w = if compact { 88 } else { 126 };
-    let card_h = if compact { 38 } else { 52 };
-    let atk_w = if compact { 72 } else { 104 };
+    let spec = hero_spec(h.id);
+    let card_w = if compact { 92 } else { 132 };
+    let card_h = if compact { 40 } else { 54 };
+    let atk_w = if compact { 76 } else { 108 };
     let gap = if compact { 6 } else { 10 };
     let total_w = atk_w + card_w * 3 + gap * 3;
     let start_x = (sw - total_w) / 2;
@@ -406,10 +537,14 @@ fn draw_bottom_skill_deck(
     };
     d.draw_rectangle(start_x, top_y, atk_w, card_h, atk_bg);
     d.draw_rectangle_lines(start_x, top_y, atk_w, card_h, COLOR_RANGE_ATTACK);
-    let fs1 = if compact { 10 } else { 13 };
-    let fs2 = if compact { 9 } else { 11 };
-    d.draw_text("ATK [A/J]", start_x + 6, top_y + 5, fs1, COLOR_RANGE_ATTACK);
-    d.draw_text("Hold:Rng", start_x + 6, top_y + if compact { 21 } else { 28 }, fs2, Color::LIGHTGRAY);
+    let fs1 = if compact { 11 } else { 14 };
+    let fs2 = if compact { 10 } else { 12 };
+    let (atk_l1, atk_l2) = match lang {
+        Lang::Zh => ("普攻 [A/J]", "按住:射程"),
+        Lang::En => ("ATK [A/J]", "Hold:Rng"),
+    };
+    font.draw_text(atk_l1, start_x + 6, top_y + 5, fs1, COLOR_RANGE_ATTACK);
+    font.draw_text(atk_l2, start_x + 6, top_y + if compact { 22 } else { 29 }, fs2, Color::LIGHTGRAY);
 
     // 3 Skill Cards
     let keys = ["X/K", "Y/L", "B/I"];
@@ -436,21 +571,30 @@ fn draw_bottom_skill_deck(
         let border = if can_up { Color::GOLD } else { colors[s] };
         d.draw_rectangle_lines(bx, top_y, card_w, card_h, border);
 
-        let line1 = format!("S{} [{}]", s + 1, keys[s]);
+        let line1 = match lang {
+            Lang::Zh => format!("{} [{}]", spec.skills[s].name, keys[s]),
+            Lang::En => format!("S{} [{}]", s + 1, keys[s]),
+        };
         let line2 = if ready {
             if can_up {
-                "HOLD=UPG!".to_string()
+                match lang {
+                    Lang::Zh => "长按升级！".to_string(),
+                    Lang::En => "HOLD=UPG!".to_string(),
+                }
             } else {
-                format!("RDY {}/{}", h.skill_charges[s], h.skill_max_charges[s])
+                match lang {
+                    Lang::Zh => format!("就绪 {}/{}", h.skill_charges[s], h.skill_max_charges[s]),
+                    Lang::En => format!("RDY {}/{}", h.skill_charges[s], h.skill_max_charges[s]),
+                }
             }
         } else {
             format!("{:.1}s", h.skill_cd_ticks[s] as f32 / TICK_RATE as f32)
         };
-        d.draw_text(&line1, bx + 6, top_y + 4, fs1, colors[s]);
-        d.draw_text(
+        font.draw_text(&line1, bx + 6, top_y + 4, fs1, colors[s]);
+        font.draw_text(
             &line2,
             bx + 6,
-            top_y + if compact { 20 } else { 26 },
+            top_y + if compact { 21 } else { 27 },
             fs2,
             if can_up && ready { Color::GOLD } else { Color::RAYWHITE },
         );

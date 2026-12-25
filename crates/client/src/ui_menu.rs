@@ -2,7 +2,8 @@ use raylib::prelude::*;
 use xianting_sim::hero::{hero_spec, HeroId};
 use xianting_sim::map::Team;
 
-use crate::render_entities::{draw_hero_portrait, hero_ascii_tag};
+use crate::i18n::{hero_full_name, hero_name, hero_role_and_skills, Lang, UiFont};
+use crate::render_entities::draw_hero_portrait;
 
 pub const ALL_HEROES: [HeroId; 3] = [HeroId::Pan, HeroId::Jing, HeroId::Cen];
 
@@ -23,10 +24,11 @@ pub enum MainMenuAction {
     None,
     StartDraft,
     StartQuickPick,
+    ToggleLang,
 }
 
 pub struct MainMenuState {
-    pub selected: usize, // 0 = Play 3v3 BP Draft, 1 = Quick Pick, 2 = How to Play
+    pub selected: usize, // 0 = Play 3v3 BP Draft, 1 = Quick Pick, 2 = Controls, 3 = Language
     pub show_help: bool,
 }
 
@@ -49,21 +51,21 @@ impl MainMenuState {
         }
 
         if input.up {
-            self.selected = if self.selected == 0 { 2 } else { self.selected - 1 };
+            self.selected = if self.selected == 0 { 3 } else { self.selected - 1 };
         }
         if input.down {
-            self.selected = (self.selected + 1) % 3;
+            self.selected = (self.selected + 1) % 4;
         }
 
-        // Mouse hover & click hit-testing for the 3 menu buttons
+        // Mouse hover & click hit-testing for the 4 menu buttons
         let compact = sw < 680 || sh < 420;
-        let bw = if compact { 210 } else { 290 };
-        let bh = if compact { 28 } else { 42 };
-        let gap = if compact { 8 } else { 12 };
+        let bw = if compact { 224 } else { 310 };
+        let bh = if compact { 25 } else { 38 };
+        let gap = if compact { 6 } else { 10 };
         let bx = (sw - bw) / 2;
-        let start_y = if compact { sh / 2 - 14 } else { sh / 2 - 20 };
+        let start_y = if compact { sh / 2 - 22 } else { sh / 2 - 28 };
 
-        for i in 0..3 {
+        for i in 0..4 {
             let by = start_y + i as i32 * (bh + gap);
             let rect = Rectangle::new(bx as f32, by as f32, bw as f32, bh as f32);
             if rect.check_collision_point_rec(input.mouse_pos) {
@@ -85,14 +87,23 @@ impl MainMenuState {
         match self.selected {
             0 => MainMenuAction::StartDraft,
             1 => MainMenuAction::StartQuickPick,
-            _ => {
+            2 => {
                 self.show_help = true;
                 MainMenuAction::None
             }
+            _ => MainMenuAction::ToggleLang,
         }
     }
 
-    pub fn draw(&self, d: &mut RaylibDrawHandle<'_>, sw: i32, sh: i32, time: f32) {
+    pub fn draw(
+        &self,
+        d: &mut RaylibDrawHandle<'_>,
+        font: &UiFont,
+        lang: Lang,
+        sw: i32,
+        sh: i32,
+        time: f32,
+    ) {
         let compact = sw < 680 || sh < 420;
 
         // Atmospheric dark vignette over the live panning 2.5D arena
@@ -103,13 +114,16 @@ impl MainMenuState {
         d.draw_rectangle(0, sh - 4, sw, 4, Color::new(72, 188, 245, 200));
 
         // Title emblem
-        let title = "XIANTING";
-        let title_fs = if compact { 32 } else { 54 };
-        let tw = d.measure_text(title, title_fs);
-        let title_y = if compact { 26 } else { sh / 2 - 155 };
+        let title = match lang {
+            Lang::Zh => "弦庭  XIANTING",
+            Lang::En => "XIANTING",
+        };
+        let title_fs = if compact { 28 } else { 48 };
+        let tw = font.measure_text(title, title_fs);
+        let title_y = if compact { 18 } else { sh / 2 - 165 };
         let glow_pulse = ((time * 2.4).sin() * 0.5 + 0.5) * 40.0;
-        d.draw_text(title, (sw - tw) / 2 + 3, title_y + 3, title_fs, Color::new(8, 12, 18, 240));
-        d.draw_text(
+        font.draw_text(title, (sw - tw) / 2 + 3, title_y + 3, title_fs, Color::new(8, 12, 18, 240));
+        font.draw_text(
             title,
             (sw - tw) / 2,
             title_y,
@@ -117,29 +131,41 @@ impl MainMenuState {
             Color::new(255, (215.0 + glow_pulse) as u8, 112, 255),
         );
 
-        let sub = "3v3 TWIN-LANE ARENA  |  v0.23";
-        let sub_fs = if compact { 11 } else { 16 };
-        let sub_w = d.measure_text(sub, sub_fs);
-        d.draw_text(
+        let sub = match lang {
+            Lang::Zh => "3v3 双线竞技场  |  v0.24 双语版",
+            Lang::En => "3v3 TWIN-LANE ARENA  |  v0.24",
+        };
+        let sub_fs = if compact { 12 } else { 17 };
+        let sub_w = font.measure_text(sub, sub_fs);
+        font.draw_text(
             sub,
             (sw - sub_w) / 2,
-            title_y + title_fs + if compact { 4 } else { 8 },
+            title_y + title_fs + if compact { 3 } else { 8 },
             sub_fs,
             Color::new(172, 218, 242, 235),
         );
 
         // Menu buttons
-        let labels = [
-            "PLAY 3v3  (BP DRAFT)",
-            "QUICK PICK  (NO BAN)",
-            "CONTROLS & RULES",
-        ];
-        let bw = if compact { 210 } else { 290 };
-        let bh = if compact { 28 } else { 42 };
-        let gap = if compact { 8 } else { 12 };
+        let labels = match lang {
+            Lang::Zh => [
+                "开始 3v3（BP 选人）",
+                "快速选人（无禁用）",
+                "操作与规则",
+                "语言：中文  [切换 EN]",
+            ],
+            Lang::En => [
+                "PLAY 3v3  (BP DRAFT)",
+                "QUICK PICK  (NO BAN)",
+                "CONTROLS & RULES",
+                "LANGUAGE: EN  [切换 中文]",
+            ],
+        };
+        let bw = if compact { 224 } else { 310 };
+        let bh = if compact { 25 } else { 38 };
+        let gap = if compact { 6 } else { 10 };
         let bx = (sw - bw) / 2;
-        let start_y = if compact { sh / 2 - 14 } else { sh / 2 - 20 };
-        let btn_fs = if compact { 12 } else { 17 };
+        let start_y = if compact { sh / 2 - 22 } else { sh / 2 - 28 };
+        let btn_fs = if compact { 13 } else { 18 };
 
         for (i, label) in labels.iter().enumerate() {
             let by = start_y + i as i32 * (bh + gap);
@@ -159,8 +185,8 @@ impl MainMenuState {
             if sel {
                 d.draw_rectangle(bx, by, 5, bh, Color::GOLD);
             }
-            let lw = d.measure_text(label, btn_fs);
-            d.draw_text(
+            let lw = font.measure_text(label, btn_fs);
+            font.draw_text(
                 label,
                 bx + (bw - lw) / 2,
                 by + (bh - btn_fs) / 2,
@@ -170,39 +196,60 @@ impl MainMenuState {
         }
 
         // Bottom controls hint
-        let hint = "D-Pad / W,S: Select    A / J / Enter: Confirm";
-        let hfs = if compact { 10 } else { 13 };
-        let hw = d.measure_text(hint, hfs);
-        d.draw_text(hint, (sw - hw) / 2, sh - if compact { 18 } else { 26 }, hfs, Color::new(178, 196, 212, 220));
+        let hint = match lang {
+            Lang::Zh => "方向键/WS: 选择   A/J/Enter: 确认   T: 切换语言",
+            Lang::En => "D-Pad / W,S: Select   A / J / Enter: Confirm   T: Language",
+        };
+        let hfs = if compact { 11 } else { 14 };
+        let hw = font.measure_text(hint, hfs);
+        font.draw_text(hint, (sw - hw) / 2, sh - if compact { 18 } else { 26 }, hfs, Color::new(178, 196, 212, 220));
 
         // Help / Rules modal
         if self.show_help {
-            let mw = if compact { (sw - 28).min(420) } else { 520 };
-            let mh = if compact { 186 } else { 250 };
+            let mw = if compact { (sw - 24).min(440) } else { 560 };
+            let mh = if compact { 196 } else { 270 };
             let mx = (sw - mw) / 2;
             let my = (sh - mh) / 2;
             d.draw_rectangle(mx, my, mw, mh, Color::new(12, 18, 28, 248));
             d.draw_rectangle_lines(mx, my, mw, mh, Color::GOLD);
 
-            let tfs = if compact { 13 } else { 18 };
-            let lfs = if compact { 10 } else { 14 };
-            let step = if compact { 18 } else { 26 };
-            d.draw_text("HOW TO PLAY XIANTING", mx + 16, my + 12, tfs, Color::GOLD);
-            let lines = [
-                "Move: Left Stick / D-Pad / WASD",
-                "Attack: A or J  (Hold to preview all 4 ranges)",
-                "Skills: X/K (S1), Y/L (S2), B/I (S3)",
-                "Upgrade Live: Hold S1/S2/S3 + Left/Right (No Pause!)",
-                "No Shop/Gold: Max HP sets auto-target priority",
-                "Boss spawns at 5:00 & 10:00 (+1 SP to whole team)",
-                "Destroy both enemy Gate Towers to unlock their Core",
-            ];
+            let tfs = if compact { 14 } else { 20 };
+            let lfs = if compact { 11 } else { 15 };
+            let step = if compact { 19 } else { 27 };
+            let header = match lang {
+                Lang::Zh => "弦庭 · 操作与核心规则",
+                Lang::En => "HOW TO PLAY XIANTING",
+            };
+            font.draw_text(header, mx + 16, my + 12, tfs, Color::GOLD);
+            let lines = match lang {
+                Lang::Zh => [
+                    "移动：左摇杆 / 方向键 / WASD",
+                    "普攻：A 或 J（长按可预览四色射程圈）",
+                    "技能：X/K（1技能）、Y/L（2技能）、B/I（3技能）",
+                    "实时升级：长按技能键 + 左右选分支（全程不暂停）",
+                    "无商店无金币：最大生命值决定自动锁敌优先级",
+                    "中央首领 5:00 与 10:00 刷新（击杀全队 +1 技能点）",
+                    "摧毁敌方两座门塔即可解锁水晶核，先破核者胜",
+                ],
+                Lang::En => [
+                    "Move: Left Stick / D-Pad / WASD",
+                    "Attack: A or J  (Hold to preview all 4 ranges)",
+                    "Skills: X/K (S1), Y/L (S2), B/I (S3)",
+                    "Upgrade Live: Hold S1/S2/S3 + Left/Right (No Pause!)",
+                    "No Shop/Gold: Max HP sets auto-target priority",
+                    "Boss spawns at 5:00 & 10:00 (+1 SP to whole team)",
+                    "Destroy both enemy Gate Towers to unlock their Core",
+                ],
+            };
             for (idx, line) in lines.iter().enumerate() {
-                d.draw_text(line, mx + 16, my + if compact { 34 } else { 48 } + idx as i32 * step, lfs, Color::RAYWHITE);
+                font.draw_text(line, mx + 16, my + if compact { 36 } else { 50 } + idx as i32 * step, lfs, Color::RAYWHITE);
             }
-            let close_txt = "Press A / J / Enter / Esc to Close";
-            let cw = d.measure_text(close_txt, lfs);
-            d.draw_text(close_txt, mx + (mw - cw) / 2, my + mh - if compact { 20 } else { 26 }, lfs, Color::SKYBLUE);
+            let close_txt = match lang {
+                Lang::Zh => "按 A / J / Enter / Esc 或点击关闭",
+                Lang::En => "Press A / J / Enter / Esc to Close",
+            };
+            let cw = font.measure_text(close_txt, lfs);
+            font.draw_text(close_txt, mx + (mw - cw) / 2, my + mh - if compact { 20 } else { 28 }, lfs, Color::SKYBLUE);
         }
     }
 }
@@ -281,7 +328,6 @@ impl DraftState {
         if unbanned.is_empty() {
             return HeroId::Pan;
         }
-        // Prefer an unbanned hero not already on this team for a balanced 3v3 comp
         let fresh: Vec<HeroId> = unbanned
             .iter()
             .copied()
@@ -306,7 +352,7 @@ impl DraftState {
                     self.cursor = if self.cursor >= 2 { 0 } else { self.cursor + 1 };
                 }
                 if input.down {
-                    self.cursor = 3; // Focus SKIP BAN button
+                    self.cursor = 3;
                 }
                 if input.up && self.cursor == 3 {
                     self.cursor = 1;
@@ -333,8 +379,6 @@ impl DraftState {
             DraftStep::RedBan => {
                 self.ai_timer -= dt;
                 if self.ai_timer <= 0.0 {
-                    // Keep at least 2 distinct heroes open in a 3-hero roster so comps stay varied:
-                    // if Blue already banned a hero, Red mirrors that ban; if Blue skipped, Red bans 1.
                     if let Some(b) = self.blue_ban {
                         self.red_ban = Some(b);
                     } else {
@@ -446,40 +490,58 @@ impl DraftState {
         DraftOutcome::InProgress
     }
 
-    pub fn draw(&self, d: &mut RaylibDrawHandle<'_>, sw: i32, sh: i32, time: f32) {
+    pub fn draw(
+        &self,
+        d: &mut RaylibDrawHandle<'_>,
+        font: &UiFont,
+        lang: Lang,
+        sw: i32,
+        sh: i32,
+        time: f32,
+    ) {
         let compact = sw < 680 || sh < 420;
         d.draw_rectangle(0, 0, sw, sh, Color::new(12, 18, 28, 224));
 
         // 1. Top Phase Header & Ban Slots
-        let top_h = if compact { 36 } else { 56 };
+        let top_h = if compact { 38 } else { 58 };
         d.draw_rectangle(0, 0, sw, top_h, Color::new(16, 24, 38, 242));
         d.draw_line(0, top_h, sw, top_h, Color::new(82, 112, 146, 200));
 
-        let (phase_txt, phase_col) = match self.step {
-            DraftStep::BlueBan => ("PHASE 1: YOUR BAN  (CHOOSE HERO OR SKIP)", Color::new(255, 132, 108, 255)),
-            DraftStep::RedBan => ("PHASE 1: RED TEAM BANNING...", Color::new(255, 108, 108, 255)),
-            DraftStep::BluePick1 => ("PHASE 2: YOUR PICK  (CHOOSE YOUR HERO)", Color::GOLD),
-            DraftStep::RedPick1 | DraftStep::RedPick2 | DraftStep::RedPick3 => ("PHASE 2: RED TEAM PICKING...", Color::new(255, 122, 122, 255)),
-            DraftStep::BluePick2 | DraftStep::BluePick3 => ("PHASE 2: BLUE ALLY PICKING...", Color::new(98, 204, 255, 255)),
-            DraftStep::Done => ("DRAFT COMPLETE! DEPLOYING TO BASE...", Color::new(92, 245, 168, 255)),
+        let (phase_txt, phase_col) = match (self.step, lang) {
+            (DraftStep::BlueBan, Lang::Zh) => ("阶段一：我方禁用（选择英雄或跳过）", Color::new(255, 132, 108, 255)),
+            (DraftStep::BlueBan, Lang::En) => ("PHASE 1: YOUR BAN  (CHOOSE HERO OR SKIP)", Color::new(255, 132, 108, 255)),
+            (DraftStep::RedBan, Lang::Zh) => ("阶段一：红方禁用中...", Color::new(255, 108, 108, 255)),
+            (DraftStep::RedBan, Lang::En) => ("PHASE 1: RED TEAM BANNING...", Color::new(255, 108, 108, 255)),
+            (DraftStep::BluePick1, Lang::Zh) => ("阶段二：我方选人（选择你的英雄）", Color::GOLD),
+            (DraftStep::BluePick1, Lang::En) => ("PHASE 2: YOUR PICK  (CHOOSE YOUR HERO)", Color::GOLD),
+            (DraftStep::RedPick1 | DraftStep::RedPick2 | DraftStep::RedPick3, Lang::Zh) => ("阶段二：红方选人中...", Color::new(255, 122, 122, 255)),
+            (DraftStep::RedPick1 | DraftStep::RedPick2 | DraftStep::RedPick3, Lang::En) => ("PHASE 2: RED TEAM PICKING...", Color::new(255, 122, 122, 255)),
+            (DraftStep::BluePick2 | DraftStep::BluePick3, Lang::Zh) => ("阶段二：蓝方队友选人中...", Color::new(98, 204, 255, 255)),
+            (DraftStep::BluePick2 | DraftStep::BluePick3, Lang::En) => ("PHASE 2: BLUE ALLY PICKING...", Color::new(98, 204, 255, 255)),
+            (DraftStep::Done, Lang::Zh) => ("阵容锁定！全员准备从家出发...", Color::new(92, 245, 168, 255)),
+            (DraftStep::Done, Lang::En) => ("DRAFT COMPLETE! DEPLOYING TO BASE...", Color::new(92, 245, 168, 255)),
         };
-        let pfs = if compact { 11 } else { 18 };
-        let pw = d.measure_text(phase_txt, pfs);
-        d.draw_text(phase_txt, (sw - pw) / 2, if compact { 4 } else { 8 }, pfs, phase_col);
+        let pfs = if compact { 12 } else { 19 };
+        let pw = font.measure_text(phase_txt, pfs);
+        font.draw_text(phase_txt, (sw - pw) / 2, if compact { 4 } else { 8 }, pfs, phase_col);
 
         // Ban badges under header
-        let bfs = if compact { 9 } else { 12 };
-        let b_ban_str = format!(
-            "BLUE BAN: {}",
-            self.blue_ban.map(hero_ascii_tag).unwrap_or("NONE")
-        );
-        let r_ban_str = format!(
-            "RED BAN: {}",
-            self.red_ban.map(hero_ascii_tag).unwrap_or("NONE")
-        );
-        d.draw_text(&b_ban_str, 10, top_h - bfs - 4, bfs, Color::new(128, 206, 255, 225));
-        let rbw = d.measure_text(&r_ban_str, bfs);
-        d.draw_text(&r_ban_str, sw - rbw - 10, top_h - bfs - 4, bfs, Color::new(255, 138, 138, 225));
+        let bfs = if compact { 10 } else { 13 };
+        let none_lbl = match lang {
+            Lang::Zh => "无",
+            Lang::En => "NONE",
+        };
+        let b_ban_str = match lang {
+            Lang::Zh => format!("蓝方禁用：{}", self.blue_ban.map(|h| hero_name(h, lang)).unwrap_or(none_lbl)),
+            Lang::En => format!("BLUE BAN: {}", self.blue_ban.map(|h| hero_name(h, lang)).unwrap_or(none_lbl)),
+        };
+        let r_ban_str = match lang {
+            Lang::Zh => format!("红方禁用：{}", self.red_ban.map(|h| hero_name(h, lang)).unwrap_or(none_lbl)),
+            Lang::En => format!("RED BAN: {}", self.red_ban.map(|h| hero_name(h, lang)).unwrap_or(none_lbl)),
+        };
+        font.draw_text(&b_ban_str, 10, top_h - bfs - 4, bfs, Color::new(128, 206, 255, 225));
+        let rbw = font.measure_text(&r_ban_str, bfs);
+        font.draw_text(&r_ban_str, sw - rbw - 10, top_h - bfs - 4, bfs, Color::new(255, 138, 138, 225));
 
         // 2. Side Team Rosters (Blue Left, Red Right)
         let side_w = if compact { 82 } else { 156 };
@@ -502,9 +564,18 @@ impl DraftState {
 
         for i in 0..3 {
             let y = roster_y + i as i32 * (slot_h + slot_gap);
-            let b_label = if i == 0 { "YOU (B1)" } else if i == 1 { "ALLY B2" } else { "ALLY B3" };
+            let b_label = match (i, lang) {
+                (0, Lang::Zh) => "你 (蓝1)",
+                (1, Lang::Zh) => "队友 蓝2",
+                (_, Lang::Zh) => "队友 蓝3",
+                (0, Lang::En) => "YOU (B1)",
+                (1, Lang::En) => "ALLY B2",
+                (_, Lang::En) => "ALLY B3",
+            };
             draw_team_slot(
                 d,
+                font,
+                lang,
                 6,
                 y,
                 side_w,
@@ -516,9 +587,18 @@ impl DraftState {
                 compact,
                 time,
             );
-            let r_label = if i == 0 { "BOT R1" } else if i == 1 { "BOT R2" } else { "BOT R3" };
+            let r_label = match (i, lang) {
+                (0, Lang::Zh) => "电脑 红1",
+                (1, Lang::Zh) => "电脑 红2",
+                (_, Lang::Zh) => "电脑 红3",
+                (0, Lang::En) => "BOT R1",
+                (1, Lang::En) => "BOT R2",
+                (_, Lang::En) => "BOT R3",
+            };
             draw_team_slot(
                 d,
+                font,
+                lang,
                 sw - side_w - 6,
                 y,
                 side_w,
@@ -567,7 +647,6 @@ impl DraftState {
                 d.draw_rectangle_lines(cx - 1, card_y - 1, card_w + 2, card_h + 2, border);
             }
 
-            // 2.5D hero portrait inside card
             let port_x = cx as f32 + card_w as f32 * 0.5;
             let port_y = card_y as f32 + if compact { 36.0 } else { 64.0 };
             let (pcol, acol) = if banned {
@@ -581,26 +660,25 @@ impl DraftState {
             };
             draw_hero_portrait(d, hid, port_x, port_y, pcol, acol, if compact { 0.72 } else { 1.15 }, time);
 
-            // Hero name & role
-            let (role, skills_txt) = match hid {
-                HeroId::Pan => ("TANK", "Drum / Ward / Rush"),
-                HeroId::Jing => ("ASSASSIN", "Slash / Mirror / Dash"),
-                HeroId::Cen => ("MARKSMAN", "Volley / Trap / Snipe"),
+            let (role, skills_txt) = hero_role_and_skills(hid, lang);
+            let nfs = if compact { 13 } else { 19 };
+            let rfs = if compact { 10 } else { 13 };
+            let tag = if compact {
+                hero_name(hid, lang)
+            } else {
+                hero_full_name(hid, lang)
             };
-            let nfs = if compact { 12 } else { 18 };
-            let rfs = if compact { 9 } else { 12 };
-            let tag = hero_ascii_tag(hid);
-            let tag_w = d.measure_text(tag, nfs);
-            d.draw_text(
+            let tag_w = font.measure_text(tag, nfs);
+            font.draw_text(
                 tag,
                 cx + (card_w - tag_w) / 2,
-                card_y + if compact { 62 } else { 112 },
+                card_y + if compact { 61 } else { 110 },
                 nfs,
                 if banned { Color::GRAY } else { Color::RAYWHITE },
             );
 
-            let rw = d.measure_text(role, rfs);
-            d.draw_text(
+            let rw = font.measure_text(role, rfs);
+            font.draw_text(
                 role,
                 cx + (card_w - rw) / 2,
                 card_y + if compact { 77 } else { 134 },
@@ -609,30 +687,34 @@ impl DraftState {
             );
 
             let hp_s = format!("HP {}", spec.max_hp as i32);
-            let hpw = d.measure_text(&hp_s, rfs);
-            d.draw_text(
+            let hpw = font.measure_text(&hp_s, rfs);
+            font.draw_text(
                 &hp_s,
                 cx + (card_w - hpw) / 2,
-                card_y + if compact { 91 } else { 154 },
+                card_y + if compact { 92 } else { 155 },
                 rfs,
                 if banned { Color::DARKGRAY } else { Color::new(112, 238, 168, 255) },
             );
 
             if !compact {
-                let sw_txt = d.measure_text(skills_txt, 11);
-                d.draw_text(
+                let sw_txt = font.measure_text(skills_txt, 12);
+                font.draw_text(
                     skills_txt,
                     cx + (card_w - sw_txt) / 2,
-                    card_y + 178,
-                    11,
+                    card_y + 180,
+                    12,
                     Color::LIGHTGRAY,
                 );
             }
 
             if banned {
-                let ban_w = d.measure_text("BANNED", nfs);
+                let ban_lbl = match lang {
+                    Lang::Zh => "已禁用",
+                    Lang::En => "BANNED",
+                };
+                let ban_w = font.measure_text(ban_lbl, nfs);
                 d.draw_rectangle(cx + 4, card_y + card_h / 2 - 12, card_w - 8, 24, Color::new(165, 28, 32, 230));
-                d.draw_text("BANNED", cx + (card_w - ban_w) / 2, card_y + card_h / 2 - nfs / 2, nfs, Color::WHITE);
+                font.draw_text(ban_lbl, cx + (card_w - ban_w) / 2, card_y + card_h / 2 - nfs / 2, nfs, Color::WHITE);
             }
         }
 
@@ -654,10 +736,13 @@ impl DraftState {
                 sh_b,
                 if focused { Color::GOLD } else { Color::GRAY },
             );
-            let sfs = if compact { 10 } else { 14 };
-            let txt = "SKIP BAN";
-            let tw = d.measure_text(txt, sfs);
-            d.draw_text(
+            let sfs = if compact { 11 } else { 15 };
+            let txt = match lang {
+                Lang::Zh => "跳过禁用",
+                Lang::En => "SKIP BAN",
+            };
+            let tw = font.measure_text(txt, sfs);
+            font.draw_text(
                 txt,
                 sx + (sw_b - tw) / 2,
                 sy + (sh_b - sfs) / 2,
@@ -667,15 +752,19 @@ impl DraftState {
         }
 
         // Bottom controls bar
-        let hint = match self.step {
-            DraftStep::BlueBan => "LEFT/RIGHT: Hero  DOWN: Skip Ban  A/J/Enter: Confirm  Esc/B: Menu",
-            DraftStep::BluePick1 => "LEFT/RIGHT: Choose Hero   A/J/Enter: Lock In   Esc/B: Menu",
-            DraftStep::Done => "All 6 heroes will spawn at home base!  Press A/J to start now",
-            _ => "Drafting teams...   Esc/B: Cancel to Main Menu",
+        let hint = match (self.step, lang) {
+            (DraftStep::BlueBan, Lang::Zh) => "左右: 选英雄   下: 跳过禁用   A/J/Enter: 确认   Esc/B: 返回",
+            (DraftStep::BlueBan, Lang::En) => "LEFT/RIGHT: Hero  DOWN: Skip Ban  A/J/Enter: Confirm  Esc/B: Menu",
+            (DraftStep::BluePick1, Lang::Zh) => "左右: 选择英雄   A/J/Enter: 锁定   Esc/B: 返回主菜单",
+            (DraftStep::BluePick1, Lang::En) => "LEFT/RIGHT: Choose Hero   A/J/Enter: Lock In   Esc/B: Menu",
+            (DraftStep::Done, Lang::Zh) => "双方 6 名英雄将从各自基地出发！按 A/J 立即进入",
+            (DraftStep::Done, Lang::En) => "All 6 heroes will spawn at home base!  Press A/J to start now",
+            (_, Lang::Zh) => "正在完成 BP 选人...   Esc/B: 返回主菜单",
+            (_, Lang::En) => "Drafting teams...   Esc/B: Cancel to Main Menu",
         };
-        let hfs = if compact { 9 } else { 13 };
-        let hw = d.measure_text(hint, hfs);
-        d.draw_text(hint, (sw - hw) / 2, sh - if compact { 16 } else { 24 }, hfs, Color::new(178, 198, 214, 220));
+        let hfs = if compact { 10 } else { 14 };
+        let hw = font.measure_text(hint, hfs);
+        font.draw_text(hint, (sw - hw) / 2, sh - if compact { 16 } else { 24 }, hfs, Color::new(178, 198, 214, 220));
     }
 }
 
@@ -720,6 +809,8 @@ fn hit_test_draft_cards(mouse: Vector2, sw: i32, sh: i32, include_skip: bool) ->
 #[allow(clippy::too_many_arguments)]
 fn draw_team_slot(
     d: &mut RaylibDrawHandle<'_>,
+    font: &UiFont,
+    lang: Lang,
     x: i32,
     y: i32,
     w: i32,
@@ -748,12 +839,12 @@ fn draw_team_slot(
         d.draw_rectangle(x, y, 4, h, Color::GOLD);
     }
 
-    let lfs = if compact { 9 } else { 12 };
-    d.draw_text(label, x + 6, y + 4, lfs, if is_active { Color::GOLD } else { accent_col });
+    let lfs = if compact { 10 } else { 13 };
+    font.draw_text(label, x + 6, y + 4, lfs, if is_active { Color::GOLD } else { accent_col });
 
     if let Some(hid) = picked {
-        let nfs = if compact { 11 } else { 16 };
-        d.draw_text(hero_ascii_tag(hid), x + 6, y + h - nfs - 5, nfs, Color::RAYWHITE);
+        let nfs = if compact { 12 } else { 17 };
+        font.draw_text(hero_name(hid, lang), x + 6, y + h - nfs - 5, nfs, Color::RAYWHITE);
         if !compact {
             let (pcol, acol) = match team {
                 Team::Blue => (Color::new(58, 178, 252, 255), Color::new(248, 224, 114, 255)),
@@ -762,7 +853,14 @@ fn draw_team_slot(
             draw_hero_portrait(d, hid, (x + w - 34) as f32, (y + h / 2 + 4) as f32, pcol, acol, 0.72, time);
         }
     } else {
-        let wait = if is_active { "PICKING..." } else { "---" };
-        d.draw_text(wait, x + 6, y + h / 2, lfs, Color::GRAY);
+        let wait = if is_active {
+            match lang {
+                Lang::Zh => "选人中...",
+                Lang::En => "PICKING...",
+            }
+        } else {
+            "---"
+        };
+        font.draw_text(wait, x + 6, y + h / 2, lfs, Color::GRAY);
     }
 }

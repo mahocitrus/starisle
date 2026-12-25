@@ -5,6 +5,8 @@ use xianting_sim::math::Vec2;
 use xianting_sim::targeting::TargetId;
 use xianting_sim::world::{HeroEntity, SimWorld, TelegraphShape, ZoneKind};
 
+use crate::i18n::{Lang, UiFont};
+
 pub const COLOR_RANGE_ATTACK: Color = Color::new(255, 224, 118, 235);
 pub const COLOR_RANGE_S1: Color = Color::new(66, 214, 255, 235);
 pub const COLOR_RANGE_S2: Color = Color::new(82, 236, 148, 235);
@@ -82,14 +84,6 @@ impl VfxState {
     }
 }
 
-pub fn hero_ascii_tag(id: HeroId) -> &'static str {
-    match id {
-        HeroId::Pan => "PAN",
-        HeroId::Jing => "JING",
-        HeroId::Cen => "CEN",
-    }
-}
-
 fn in_view(pos: Vec2, pad: f32, min_x: f32, max_x: f32, min_y: f32, max_y: f32) -> bool {
     pos.x + pad >= min_x && pos.x - pad <= max_x && pos.y + pad >= min_y && pos.y - pad <= max_y
 }
@@ -105,6 +99,7 @@ fn target_position(world: &SimWorld, target: TargetId) -> Option<Vec2> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn draw_world_entities<T: RaylibDraw>(
     m: &mut T,
     world: &SimWorld,
@@ -115,6 +110,8 @@ pub fn draw_world_entities<T: RaylibDraw>(
     max_x: f32,
     min_y: f32,
     max_y: f32,
+    font: &UiFont,
+    lang: Lang,
 ) {
     let ink = Color::new(20, 24, 30, 255);
 
@@ -208,7 +205,6 @@ pub fn draw_world_entities<T: RaylibDraw>(
         } else {
             (Color::new(232, 72, 76, 255), Color::new(255, 168, 132, 255))
         };
-        // Subtle range ring when player is near
         if ph.alive && ph.pos.dist(t.pos) < t.attack_range + 150.0 {
             m.draw_circle_lines(
                 t.pos.x as i32,
@@ -217,21 +213,16 @@ pub fn draw_world_entities<T: RaylibDraw>(
                 Color::new(team_col.r, team_col.g, team_col.b, 85),
             );
         }
-        // Ground contact shadow
         m.draw_ellipse(t.pos.x as i32, (t.pos.y + 18.0) as i32, t.radius + 8.0, 15.0, Color::new(16, 24, 18, 125));
-        // Stone plinth & tower body
         m.draw_circle(t.pos.x as i32, (t.pos.y + 6.0) as i32, t.radius + 2.0, ink);
         m.draw_circle(t.pos.x as i32, (t.pos.y + 6.0) as i32, t.radius - 1.0, Color::new(132, 138, 146, 255));
         m.draw_rectangle((t.pos.x - 22.0) as i32, (t.pos.y - 32.0) as i32, 44, 42, ink);
         m.draw_rectangle((t.pos.x - 19.0) as i32, (t.pos.y - 29.0) as i32, 38, 36, Color::new(178, 184, 192, 255));
-        // Team banner stripe
         m.draw_rectangle((t.pos.x - 9.0) as i32, (t.pos.y - 16.0) as i32, 18, 22, team_col);
-        // Crenellations (battlements)
         for bx in [-22.0, -6.0, 10.0] {
             m.draw_rectangle((t.pos.x + bx) as i32, (t.pos.y - 38.0) as i32, 12, 10, ink);
             m.draw_rectangle((t.pos.x + bx + 2.0) as i32, (t.pos.y - 36.0) as i32, 8, 6, Color::new(204, 210, 218, 255));
         }
-        // Floating glowing crystal orb
         let bob = (time * 3.5 + t.pos.x * 0.01).sin() * 3.5;
         m.draw_circle(t.pos.x as i32, (t.pos.y - 46.0 + bob) as i32, 11.0, ink);
         m.draw_circle(t.pos.x as i32, (t.pos.y - 46.0 + bob) as i32, 8.5, team_col);
@@ -254,7 +245,6 @@ pub fn draw_world_entities<T: RaylibDraw>(
         m.draw_circle(c.pos.x as i32, c.pos.y as i32, c.radius + 2.0, ink);
         m.draw_circle(c.pos.x as i32, c.pos.y as i32, c.radius - 2.0, Color::new(124, 134, 146, 255));
         m.draw_circle(c.pos.x as i32, c.pos.y as i32, c.radius - 11.0, Color::new(52, 62, 76, 255));
-        // Floating crystal diamond
         let bob = (time * 2.8).sin() * 4.0;
         let cy = c.pos.y - 16.0 + bob;
         let top = Vector2::new(c.pos.x, cy - 30.0);
@@ -269,7 +259,6 @@ pub fn draw_world_entities<T: RaylibDraw>(
         m.draw_line_ex(bot, left, 2.5, ink);
         m.draw_line_ex(left, top, 2.5, ink);
 
-        // Golden invulnerability barrier when gate towers still stand
         if !world.is_core_vulnerable(c.team) {
             m.draw_circle_lines(c.pos.x as i32, c.pos.y as i32, c.radius + 11.0, Color::new(255, 232, 118, 230));
             m.draw_circle_lines(c.pos.x as i32, c.pos.y as i32, c.radius + 14.0, Color::new(255, 232, 118, 120));
@@ -290,10 +279,8 @@ pub fn draw_world_entities<T: RaylibDraw>(
         };
         let dir_x = if mn.team == Team::Blue { 1.0 } else { -1.0 };
         m.draw_ellipse(mn.pos.x as i32, (mn.pos.y + 8.0) as i32, mn.radius, 5.5, Color::new(16, 24, 16, 110));
-        // Body
         m.draw_circle(mn.pos.x as i32, (mn.pos.y - bob) as i32, mn.radius + 1.5, ink);
         m.draw_circle(mn.pos.x as i32, (mn.pos.y - bob) as i32, mn.radius - 0.5, col);
-        // Helmet visor & tiny shield
         m.draw_circle((mn.pos.x + dir_x * 4.0) as i32, (mn.pos.y - 3.0 - bob) as i32, 4.5, Color::new(238, 242, 248, 255));
         m.draw_circle((mn.pos.x + dir_x * 9.0) as i32, (mn.pos.y + 1.0 - bob) as i32, 5.0, ink);
         m.draw_circle((mn.pos.x + dir_x * 9.0) as i32, (mn.pos.y + 1.0 - bob) as i32, 3.5, Color::new(244, 208, 108, 255));
@@ -307,15 +294,12 @@ pub fn draw_world_entities<T: RaylibDraw>(
         }
         let bob = (time * 3.0 + idx as f32 * 2.0).sin() * 2.5;
         m.draw_ellipse(cp.pos.x as i32, (cp.pos.y + 14.0) as i32, cp.radius + 4.0, 9.0, Color::new(16, 26, 16, 120));
-        // Stone shoulders
         m.draw_circle((cp.pos.x - 16.0) as i32, (cp.pos.y - 2.0 - bob) as i32, 12.0, ink);
         m.draw_circle((cp.pos.x + 16.0) as i32, (cp.pos.y - 2.0 - bob) as i32, 12.0, ink);
         m.draw_circle((cp.pos.x - 16.0) as i32, (cp.pos.y - 2.0 - bob) as i32, 9.5, Color::new(152, 142, 118, 255));
         m.draw_circle((cp.pos.x + 16.0) as i32, (cp.pos.y - 2.0 - bob) as i32, 9.5, Color::new(152, 142, 118, 255));
-        // Core body
         m.draw_circle(cp.pos.x as i32, (cp.pos.y - 4.0 - bob) as i32, cp.radius + 1.5, ink);
         m.draw_circle(cp.pos.x as i32, (cp.pos.y - 4.0 - bob) as i32, cp.radius - 1.0, Color::new(186, 166, 118, 255));
-        // Glowing amber eyes
         m.draw_circle((cp.pos.x - 6.0) as i32, (cp.pos.y - 7.0 - bob) as i32, 3.0, Color::GOLD);
         m.draw_circle((cp.pos.x + 6.0) as i32, (cp.pos.y - 7.0 - bob) as i32, 3.0, Color::GOLD);
         draw_hp_bar(m, cp.pos.x, cp.pos.y - cp.radius - 16.0, 48.0, cp.hp / cp.max_hp, 0.0, Color::GOLD, None);
@@ -328,7 +312,6 @@ pub fn draw_world_entities<T: RaylibDraw>(
         let pulse = (time * 4.5).sin() * 3.0;
         m.draw_ellipse(bp.x as i32, (bp.y + 22.0) as i32, world.boss.radius + 10.0, 14.0, Color::new(18, 12, 26, 140));
         m.draw_circle_lines(bp.x as i32, bp.y as i32, world.boss.radius + 12.0 + pulse, Color::new(224, 126, 255, 190));
-        // Horns
         m.draw_triangle(
             Vector2::new(bp.x - 22.0, bp.y - 22.0 - bob),
             Vector2::new(bp.x - 42.0, bp.y - 48.0 - bob),
@@ -341,7 +324,6 @@ pub fn draw_world_entities<T: RaylibDraw>(
             Vector2::new(bp.x + 42.0, bp.y - 48.0 - bob),
             Color::new(248, 212, 112, 255),
         );
-        // Body & arcane core
         m.draw_circle(bp.x as i32, (bp.y - 6.0 - bob) as i32, world.boss.radius + 2.5, ink);
         m.draw_circle(bp.x as i32, (bp.y - 6.0 - bob) as i32, world.boss.radius - 1.0, Color::new(138, 56, 198, 255));
         m.draw_circle(bp.x as i32, (bp.y - 6.0 - bob) as i32, 15.0, Color::new(236, 154, 255, 255));
@@ -362,7 +344,7 @@ pub fn draw_world_entities<T: RaylibDraw>(
         if !h.alive || !in_view(h.pos, h.radius + 40.0, min_x, max_x, min_y, max_y) {
             continue;
         }
-        draw_hero_character(m, h, h.index == player_hero_idx, time);
+        draw_hero_character(m, h, h.index == player_hero_idx, time, font, lang);
     }
 
     // 10. Current auto-target reticle for player
@@ -427,7 +409,14 @@ pub fn draw_world_entities<T: RaylibDraw>(
     }
 }
 
-fn draw_hero_character<T: RaylibDraw>(m: &mut T, h: &HeroEntity, is_player: bool, time: f32) {
+fn draw_hero_character<T: RaylibDraw>(
+    m: &mut T,
+    h: &HeroEntity,
+    is_player: bool,
+    time: f32,
+    font: &UiFont,
+    lang: Lang,
+) {
     let ink = Color::new(18, 22, 28, 255);
     let flash = h.hit_flash_ticks > 0;
     let bob = if h.dash.is_some() {
@@ -450,39 +439,31 @@ fn draw_hero_character<T: RaylibDraw>(m: &mut T, h: &HeroEntity, is_player: bool
         (Color::new(236, 76, 78, 255), Color::new(255, 178, 134, 255))
     };
 
-    // Ground contact shadow + player selection halo
     m.draw_ellipse(h.pos.x as i32, (h.pos.y + 12.0) as i32, h.radius + 3.0, 9.0, Color::new(14, 22, 16, 130));
     if is_player {
         m.draw_ellipse_lines(h.pos.x as i32, (h.pos.y + 12.0) as i32, h.radius + 8.0, 12.0, Color::new(255, 236, 110, 235));
     }
 
-    // Hero-specific Q-style silhouettes
     match h.id {
         HeroId::Pan => {
-            // War-drum on back
             let drum = Vec2::new(h.pos.x - f.x * 13.0, y - f.y * 8.0);
             m.draw_circle(drum.x as i32, drum.y as i32, 12.0, ink);
             m.draw_circle(drum.x as i32, drum.y as i32, 9.5, Color::new(178, 118, 56, 255));
             m.draw_circle(drum.x as i32, drum.y as i32, 6.0, Color::new(240, 224, 182, 255));
-            // Armored body
             m.draw_circle(h.pos.x as i32, y as i32, h.radius + 2.0, ink);
             m.draw_circle(h.pos.x as i32, y as i32, h.radius - 0.5, primary);
-            // Horned iron helm
             m.draw_circle(h.pos.x as i32, (y - 6.0) as i32, 12.0, ink);
             m.draw_circle(h.pos.x as i32, (y - 6.0) as i32, 9.5, Color::new(208, 214, 224, 255));
-            // Heavy tower shield held forward
             let sh_pos = Vec2::new(h.pos.x + f.x * 16.0, y + f.y * 12.0);
             m.draw_circle(sh_pos.x as i32, sh_pos.y as i32, 13.0, ink);
             m.draw_circle(sh_pos.x as i32, sh_pos.y as i32, 10.0, accent);
             m.draw_circle(sh_pos.x as i32, sh_pos.y as i32, 5.0, primary);
         }
         HeroId::Jing => {
-            // Flowing robe & body
             m.draw_circle(h.pos.x as i32, y as i32, h.radius + 2.0, ink);
             m.draw_circle(h.pos.x as i32, y as i32, h.radius - 0.5, primary);
             m.draw_circle(h.pos.x as i32, (y - 5.0) as i32, 10.5, ink);
             m.draw_circle(h.pos.x as i32, (y - 5.0) as i32, 8.5, Color::new(242, 246, 255, 255));
-            // 3 orbiting glowing mirror shards
             for k in 0..3 {
                 let ang = time * 3.8 + k as f32 * 2.094;
                 let sx = h.pos.x + ang.cos() * (h.radius + 7.0);
@@ -492,12 +473,10 @@ fn draw_hero_character<T: RaylibDraw>(m: &mut T, h: &HeroEntity, is_player: bool
             }
         }
         HeroId::Cen => {
-            // Hooded ranger cloak & body
             m.draw_circle(h.pos.x as i32, y as i32, h.radius + 2.0, ink);
             m.draw_circle(h.pos.x as i32, y as i32, h.radius - 0.5, primary);
             m.draw_circle(h.pos.x as i32, (y - 5.0) as i32, 10.5, ink);
             m.draw_circle(h.pos.x as i32, (y - 5.0) as i32, 8.5, accent);
-            // Drawn curved longbow + arrow in facing direction
             let bow_c = Vec2::new(h.pos.x + f.x * 15.0, y + f.y * 12.0);
             let bow_a = bow_c.add(perp.scale(13.0));
             let bow_b = bow_c.sub(perp.scale(13.0));
@@ -508,22 +487,26 @@ fn draw_hero_character<T: RaylibDraw>(m: &mut T, h: &HeroEntity, is_player: bool
         }
     }
 
-    // Active shield bubble
     if h.shield > 0.0 {
         m.draw_circle_lines(h.pos.x as i32, y as i32, h.radius + 6.0, Color::new(210, 248, 255, 235));
         m.draw_circle(h.pos.x as i32, y as i32, h.radius + 5.0, Color::new(140, 235, 255, 42));
     }
 
     // Status pills (ROOTED / KNOCKUP / SLOW)
-    if h.knockup_ticks > 0 {
-        m.draw_text("AIR!", (h.pos.x - 14.0) as i32, (y - h.radius - 30.0) as i32, 11, Color::GOLD);
+    let status = if h.knockup_ticks > 0 {
+        Some((match lang { Lang::Zh => "击飞！", Lang::En => "AIR!" }, Color::GOLD))
     } else if h.root_ticks > 0 {
-        m.draw_text("ROOT", (h.pos.x - 16.0) as i32, (y - h.radius - 30.0) as i32, 11, Color::ORANGE);
+        Some((match lang { Lang::Zh => "禁锢", Lang::En => "ROOT" }, Color::ORANGE))
     } else if h.slow_ticks > 0 {
-        m.draw_text("SLOW", (h.pos.x - 16.0) as i32, (y - h.radius - 30.0) as i32, 11, Color::SKYBLUE);
+        Some((match lang { Lang::Zh => "减速", Lang::En => "SLOW" }, Color::SKYBLUE))
+    } else {
+        None
+    };
+    if let Some((txt, col)) = status {
+        let tw = font.measure_text(txt, 13);
+        font.draw_text(txt, (h.pos.x as i32) - tw / 2, (y - h.radius - 33.0) as i32, 13, col);
     }
 
-    // Segmented HP bar with Level badge on the left
     let bar_col = if is_player {
         Color::new(72, 236, 168, 255)
     } else if h.team == Team::Blue {
@@ -559,7 +542,6 @@ pub fn draw_hp_bar<T: RaylibDraw>(
     m.draw_rectangle(x - 1, yi - 1, wi + 2, 9, Color::new(14, 18, 24, 230));
     let fill_w = (w * hp_ratio.clamp(0.0, 1.0)) as i32;
     m.draw_rectangle(x, yi, fill_w, 7, col);
-    // Subtle top highlight on HP bar
     if fill_w > 2 {
         m.draw_rectangle(x, yi, fill_w, 2, Color::new(255, 255, 255, 65));
     }
@@ -567,7 +549,6 @@ pub fn draw_hp_bar<T: RaylibDraw>(
         m.draw_rectangle(x, yi, (w * shield_ratio.clamp(0.0, 1.0)) as i32, 3, Color::new(240, 250, 255, 235));
     }
     if let Some(lv) = level {
-        // Compact Ancient Stars-style level badge on left of HP bar
         m.draw_rectangle(x - 15, yi - 3, 14, 13, Color::new(22, 28, 38, 245));
         m.draw_rectangle_lines(x - 15, yi - 3, 14, 13, Color::GOLD);
         m.draw_text(&lv.to_string(), x - 11, yi - 1, 10, Color::RAYWHITE);

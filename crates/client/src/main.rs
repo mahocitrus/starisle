@@ -1,3 +1,4 @@
+mod i18n;
 mod render_entities;
 mod render_hud;
 mod render_map;
@@ -14,9 +15,8 @@ use xianting_sim::map::Team;
 use xianting_sim::world::TICK_RATE;
 use xianting_sim::world::{BannerKind, MatchOutcome, SimWorld, VisualEvent, DT};
 
-use crate::render_entities::{
-    draw_world_entities, hero_ascii_tag, BeamVfx, FloatingText, RingVfx, VfxState,
-};
+use crate::i18n::{banner_message, Lang, UiFont};
+use crate::render_entities::{draw_world_entities, BeamVfx, FloatingText, RingVfx, VfxState};
 use crate::render_hud::draw_hud;
 use crate::render_map::draw_map_terrain;
 use crate::ui_menu::{DraftOutcome, DraftState, MainMenuAction, MainMenuState, MenuInput};
@@ -279,6 +279,8 @@ enum AppScreen {
 struct GameState {
     rl: RaylibHandle,
     thread: RaylibThread,
+    font: UiFont,
+    lang: Lang,
     swap_ab: bool,
     screen: AppScreen,
     nav_latch: NavLatch,
@@ -387,37 +389,18 @@ impl GameState {
                     });
                 }
                 VisualEvent::Banner { kind, team } => {
-                    let (msg, col) = match kind {
-                        BannerKind::HeroSlain(victim) => (
-                            format!("{} SLAIN!", hero_ascii_tag(victim)),
+                    let col = match kind {
+                        BannerKind::HeroSlain(_) => {
                             if team == Team::Blue {
                                 Color::new(112, 224, 255, 255)
                             } else {
                                 Color::new(255, 112, 112, 255)
-                            },
-                        ),
-                        BannerKind::TowerDestroyed => (
-                            if team == Team::Blue {
-                                "RED TOWER DESTROYED!".to_string()
-                            } else {
-                                "BLUE TOWER DESTROYED!".to_string()
-                            },
-                            Color::GOLD,
-                        ),
-                        BannerKind::BossSpawned => (
-                            "CENTRAL BOSS SPAWNED!".to_string(),
-                            Color::new(236, 138, 255, 255),
-                        ),
-                        BannerKind::BossSlain => (
-                            if team == Team::Blue {
-                                "BLUE SLAIN BOSS! (+1 SP ALL)".to_string()
-                            } else {
-                                "RED SLAIN BOSS! (+1 SP ALL)".to_string()
-                            },
-                            Color::GOLD,
-                        ),
+                            }
+                        }
+                        BannerKind::TowerDestroyed | BannerKind::BossSlain => Color::GOLD,
+                        BannerKind::BossSpawned => Color::new(236, 138, 255, 255),
                     };
-                    self.vfx.banner_text = msg;
+                    self.vfx.banner_text = banner_message(kind, team, self.lang);
                     self.vfx.banner_color = col;
                     self.vfx.banner_timer = 2.6;
                 }
@@ -433,6 +416,11 @@ impl GameState {
                 self.rl.set_window_size(next_fb.0, next_fb.1);
                 self.web_fb = next_fb;
             }
+        }
+
+        // Global live language toggle (T) — never pauses simulation
+        if self.rl.is_key_pressed(KeyboardKey::KEY_T) {
+            self.lang = self.lang.toggle();
         }
 
         let frame_dt = self.rl.get_frame_time().min(0.08);
@@ -452,6 +440,9 @@ impl GameState {
                     MainMenuAction::StartQuickPick => {
                         let seed = 2026 + self.match_counter * 53 + (self.elapsed * 100.0) as u64;
                         self.screen = AppScreen::Draft(DraftState::new(false, seed));
+                    }
+                    MainMenuAction::ToggleLang => {
+                        self.lang = self.lang.toggle();
                     }
                     MainMenuAction::None => {}
                 }
@@ -517,15 +508,17 @@ impl GameState {
         }
 
         // Render current screen
+        let font = &self.font;
+        let lang = self.lang;
         match &self.screen {
             AppScreen::MainMenu(menu) => {
                 draw_backdrop_and_ui(&mut self.rl, &self.thread, &self.world, self.elapsed, |d, w, h, t| {
-                    menu.draw(d, w, h, t);
+                    menu.draw(d, font, lang, w, h, t);
                 });
             }
             AppScreen::Draft(draft) => {
                 draw_backdrop_and_ui(&mut self.rl, &self.thread, &self.world, self.elapsed, |d, w, h, t| {
-                    draft.draw(d, w, h, t);
+                    draft.draw(d, font, lang, w, h, t);
                 });
             }
             AppScreen::InMatch => {
@@ -538,6 +531,8 @@ impl GameState {
                     &self.pad,
                     self.show_overlay_menu,
                     self.elapsed,
+                    font,
+                    lang,
                 );
             }
         }
@@ -569,22 +564,25 @@ fn main() {
     #[cfg(target_os = "emscripten")]
     let (mut rl, thread) = raylib::init()
         .size(init_w, init_h)
-        .title("Xianting - 3v3 Twin-Lane MOBA")
+        .title("Xianting | 弦庭 3v3 MOBA")
         .build();
     #[cfg(not(target_os = "emscripten"))]
     let (mut rl, thread) = raylib::init()
         .size(init_w, init_h)
         .resizable()
-        .title("Xianting - 3v3 Twin-Lane MOBA")
+        .title("Xianting | 弦庭 3v3 MOBA")
         .build();
     rl.set_exit_key(None);
     #[cfg(not(target_os = "emscripten"))]
     rl.set_target_fps(TICK_RATE);
 
+    let font = UiFont::load();
     let default_team = [HeroId::Pan, HeroId::Jing, HeroId::Cen];
     let state = GameState {
         rl,
         thread,
+        font,
+        lang: Lang::Zh,
         swap_ab,
         screen: AppScreen::MainMenu(MainMenuState::default()),
         nav_latch: NavLatch::default(),
@@ -675,6 +673,8 @@ fn draw_match_frame(
     pad: &PadInputProcessor,
     show_overlay_menu: bool,
     time: f32,
+    font: &UiFont,
+    lang: Lang,
 ) {
     let sw = rl.get_screen_width() as f32;
     let sh = rl.get_screen_height() as f32;
@@ -706,7 +706,19 @@ fn draw_match_frame(
     {
         let mut m = d.begin_mode2D(camera);
         draw_map_terrain(&mut m, world, time, min_x, max_x, min_y, max_y);
-        draw_world_entities(&mut m, world, vfx, player_hero_idx, time, min_x, max_x, min_y, max_y);
+        draw_world_entities(
+            &mut m,
+            world,
+            vfx,
+            player_hero_idx,
+            time,
+            min_x,
+            max_x,
+            min_y,
+            max_y,
+            font,
+            lang,
+        );
     }
 
     draw_hud(
@@ -719,5 +731,7 @@ fn draw_match_frame(
         (cam_x - half_vw, cam_y - half_vh, cam_x + half_vw, cam_y + half_vh),
         sw as i32,
         sh as i32,
+        font,
+        lang,
     );
 }
