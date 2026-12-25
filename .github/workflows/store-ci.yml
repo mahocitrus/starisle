@@ -1,0 +1,170 @@
+name: Gizlet CI and Store Release
+
+# Pull requests build and test. Every push to main publishes a development
+# release <version>-dev.<run number> to the Store's dev channel; pushing the tag
+# v<version> on main publishes the stable release. Do not add paths filters.
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+concurrency:
+  group: store-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  sim-tests:
+    name: Sim Unit & Headless Tests
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test -p xianting-sim --verbose
+
+  package-aarch64:
+    name: Package Gizlet OS (aarch64-unknown-linux-gnu lite)
+    needs: sim-tests
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: ver
+        uses: gizlet/.github/.github/actions/version@latest
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install raylib build dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends \
+            build-essential cmake libclang-dev libasound2-dev libgl1-mesa-dev libglu1-mesa-dev \
+            libx11-dev libxcursor-dev libxi-dev libxinerama-dev libxrandr-dev libwayland-dev libxkbcommon-dev
+      - name: Build release binary
+        run: cargo build --release -p xianting-client
+      - name: Pack .gzl
+        run: |
+          python3 scripts/pack_gzl.py \
+            --version "${{ steps.ver.outputs.version }}" \
+            --target aarch64-unknown-linux-gnu \
+            --tier lite \
+            --entry bin/xianting-client \
+            --binary target/release/xianting-client \
+            --out-dir dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gizlet-packages-aarch64
+          path: dist/*.gzl
+          if-no-files-found: error
+          overwrite: true
+
+  package-linux-x64:
+    name: Package Linux (x86_64-unknown-linux-gnu lite)
+    needs: sim-tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: ver
+        uses: gizlet/.github/.github/actions/version@latest
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install raylib build dependencies
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends \
+            build-essential cmake libclang-dev libasound2-dev libgl1-mesa-dev libglu1-mesa-dev \
+            libx11-dev libxcursor-dev libxi-dev libxinerama-dev libxrandr-dev libwayland-dev libxkbcommon-dev
+      - name: Build release binary
+        run: cargo build --release -p xianting-client
+      - name: Pack .gzl
+        run: |
+          python3 scripts/pack_gzl.py \
+            --version "${{ steps.ver.outputs.version }}" \
+            --target x86_64-unknown-linux-gnu \
+            --tier lite \
+            --entry bin/xianting-client \
+            --binary target/release/xianting-client \
+            --out-dir dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gizlet-packages-linux-x64
+          path: dist/*.gzl
+          if-no-files-found: error
+          overwrite: true
+
+  package-windows-x64:
+    name: Package Windows (x86_64-pc-windows-msvc lite)
+    needs: sim-tests
+    runs-on: windows-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: ver
+        uses: gizlet/.github/.github/actions/version@latest
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build release binary
+        run: cargo build --release -p xianting-client
+      - name: Pack .gzl
+        shell: pwsh
+        run: |
+          python scripts/pack_gzl.py `
+            --version "${{ steps.ver.outputs.version }}" `
+            --target x86_64-pc-windows-msvc `
+            --tier lite `
+            --entry bin/xianting-client.exe `
+            --binary target/release/xianting-client.exe `
+            --out-dir dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gizlet-packages-windows-x64
+          path: dist/*.gzl
+          if-no-files-found: error
+          overwrite: true
+
+  packages:
+    name: Collect packages
+    needs: [package-aarch64, package-linux-x64, package-windows-x64]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: gizlet-packages-*
+          merge-multiple: true
+          path: dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gizlet-packages
+          path: dist/*.gzl
+          if-no-files-found: error
+          overwrite: true
+
+  release:
+    needs: packages
+    if: >-
+      github.event_name == 'push' ||
+      (github.event_name == 'workflow_dispatch' && (github.ref_type == 'tag' || github.ref == 'refs/heads/main'))
+    permissions:
+      contents: write
+      id-token: write
+    uses: gizlet/.github/.github/workflows/store-channels.yml@latest
