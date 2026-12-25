@@ -276,9 +276,99 @@ pub fn draw_world_entities<T: RaylibDraw>(
         }
     }
 
-    // 3. 4-color range preview rings (when holding A/J)
+    // 3. Range preview rings (when holding A/J):
+    //    Show attack ranges of ALL visible units + player's own 4-color attack/skill ranges.
     let ph = &world.heroes[player_hero_idx];
     if ph.alive && ph.show_all_ranges {
+        const CAMP_ATTACK_RANGE: f32 = 210.0;
+        const BOSS_ATTACK_RANGE: f32 = 260.0;
+
+        // Towers
+        for t in &world.towers {
+            if !t.alive || !in_view(t.pos, t.attack_range, min_x, max_x, min_y, max_y) {
+                continue;
+            }
+            let col = if t.team == ph.team {
+                Color::new(82, 192, 255, 130)
+            } else {
+                Color::new(255, 96, 72, 185)
+            };
+            m.draw_circle_lines(t.pos.x as i32, t.pos.y as i32, t.attack_range, col);
+        }
+        // Cores
+        for c in &world.cores {
+            if !c.alive || !in_view(c.pos, c.attack_range, min_x, max_x, min_y, max_y) {
+                continue;
+            }
+            let col = if c.team == ph.team {
+                Color::new(82, 192, 255, 130)
+            } else {
+                Color::new(255, 84, 84, 185)
+            };
+            m.draw_circle_lines(c.pos.x as i32, c.pos.y as i32, c.attack_range, col);
+        }
+        // Other Heroes
+        for h in &world.heroes {
+            if !h.alive
+                || h.index == player_hero_idx
+                || !in_view(h.pos, h.attack_range, min_x, max_x, min_y, max_y)
+            {
+                continue;
+            }
+            let col = if h.team == ph.team {
+                Color::new(96, 204, 255, 125)
+            } else {
+                Color::new(255, 102, 102, 175)
+            };
+            m.draw_circle_lines(h.pos.x as i32, h.pos.y as i32, h.attack_range, col);
+        }
+        // Minions
+        for mn in &world.minions {
+            if !mn.alive || !in_view(mn.pos, mn.attack_range, min_x, max_x, min_y, max_y) {
+                continue;
+            }
+            let col = if mn.team == ph.team {
+                Color::new(96, 188, 255, 80)
+            } else {
+                Color::new(255, 118, 118, 95)
+            };
+            m.draw_circle_lines(mn.pos.x as i32, mn.pos.y as i32, mn.attack_range, col);
+        }
+        // Summons (Turrets & BombBots)
+        for sm in &world.summons {
+            if !sm.alive || !in_view(sm.pos, sm.range, min_x, max_x, min_y, max_y) {
+                continue;
+            }
+            let col = if sm.team == ph.team {
+                Color::new(96, 218, 255, 110)
+            } else {
+                Color::new(255, 146, 92, 135)
+            };
+            m.draw_circle_lines(sm.pos.x as i32, sm.pos.y as i32, sm.range, col);
+        }
+        // Jungle Camps
+        for cp in &world.camps {
+            if !cp.alive || !in_view(cp.pos, CAMP_ATTACK_RANGE, min_x, max_x, min_y, max_y) {
+                continue;
+            }
+            m.draw_circle_lines(
+                cp.pos.x as i32,
+                cp.pos.y as i32,
+                CAMP_ATTACK_RANGE,
+                Color::new(244, 206, 96, 130),
+            );
+        }
+        // Central Boss
+        if world.boss.alive && in_view(world.boss.pos, BOSS_ATTACK_RANGE, min_x, max_x, min_y, max_y) {
+            m.draw_circle_lines(
+                world.boss.pos.x as i32,
+                world.boss.pos.y as i32,
+                BOSS_ATTACK_RANGE,
+                Color::new(224, 126, 255, 170),
+            );
+        }
+
+        // Player's own 4-color attack & unlocked skill ranges on top
         let s1_r = effective_skill_range(ph.id, 0, &ph.upgrades[0]);
         let s2_r = effective_skill_range(ph.id, 1, &ph.upgrades[1]);
         let s3_r = effective_skill_range(ph.id, 2, &ph.upgrades[2]);
@@ -298,7 +388,7 @@ pub fn draw_world_entities<T: RaylibDraw>(
         } else {
             Color::new(232, 72, 76, 255)
         };
-        if ph.alive && ph.pos.dist(t.pos) < t.attack_range + 150.0 {
+        if ph.alive && !ph.show_all_ranges && ph.pos.dist(t.pos) < t.attack_range + 150.0 {
             m.draw_circle_lines(
                 t.pos.x as i32,
                 t.pos.y as i32,

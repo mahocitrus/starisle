@@ -1,16 +1,16 @@
 id = "io.gizlet.xianting"
-name = "弦庭"
-version = "0.25.0"
+name = "星屿战纪"
+version = "0.26.0"
 category = "game"
-description = "面向低性能掌机的原生 3v3 MOBA：纯十字键+ABXY零瞄准走位博弈、最大生命值仇恨与2×2×2技能质变。"
+description = "面向低性能掌机的 16-bit 像素风 3v3 浮空岛 MOBA：纯十字键+ABXY零瞄准走位博弈、最大生命值仇恨与 2×2×2 技能质变。"
 subcategories = ["action", "strategy"]
 color = "#2d7ff9"
 license = "MIT"
 runtime = 1
 
 [names]
-en = "Xianting"
-zh-CN = "弦庭"
+en = "Starisle"
+zh-CN = "星屿战纪"
 
 [[controls]]
 button = "dpad"

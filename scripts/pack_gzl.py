@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Package a built Xianting binary or web bundle into a Gizlet OS Schema-1 .gzl archive."""
+"""Package a built Starisle (星屿战纪) binary or web bundle into a Gizlet OS Schema-1 .gzl archive."""
 
 import argparse
 import hashlib
@@ -18,7 +18,7 @@ def sha256_bytes(data: bytes) -> str:
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--id", default="io.gizlet.xianting")
-    parser.add_argument("--name", default="弦庭")
+    parser.add_argument("--name", default="星屿战纪")
     parser.add_argument("--version", required=True)
     parser.add_argument("--target", required=True)
     parser.add_argument("--tier", default="lite", choices=["lite", "full"])

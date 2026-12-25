@@ -300,6 +300,7 @@ struct GameState {
     prev_player_level: u8,
     prev_player_tiers: [u8; 3],
     prev_outcome: MatchOutcome,
+    outcome_timer: f32,
     accum: f32,
     elapsed: f32,
     show_overlay_menu: bool,
@@ -321,6 +322,7 @@ impl GameState {
         self.prev_player_level = self.world.heroes[0].level;
         self.prev_player_tiers = self.world.heroes[0].skill_tiers();
         self.prev_outcome = MatchOutcome::Ongoing;
+        self.outcome_timer = 0.0;
         self.accum = 0.0;
         self.show_overlay_menu = false;
         self.screen = AppScreen::InMatch;
@@ -531,7 +533,15 @@ impl GameState {
                 }
             }
             AppScreen::InMatch => {
-                if self.rl.is_key_pressed(KeyboardKey::KEY_M) {
+                let match_ended = self.world.outcome != MatchOutcome::Ongoing;
+                if match_ended {
+                    self.outcome_timer += frame_dt;
+                }
+                let end_ready = match_ended && self.outcome_timer >= 0.45;
+
+                if self.rl.is_key_pressed(KeyboardKey::KEY_M)
+                    || (end_ready && sampled.menu_input.back)
+                {
                     self.sfx.play(SfxId::UiMove, 0.55, 0.85, self.elapsed);
                     self.screen = AppScreen::MainMenu(MainMenuState::default());
                     self.show_overlay_menu = false;
@@ -555,10 +565,12 @@ impl GameState {
 
                     if self.rl.is_key_pressed(KeyboardKey::KEY_R)
                         || sampled.restart_pressed
-                        || (self.world.outcome != MatchOutcome::Ongoing && sampled.toggle_menu_pressed)
+                        || (end_ready && sampled.menu_input.confirm)
                     {
                         self.start_new_match(self.drafted_blue, self.drafted_red);
-                    } else if self.rl.is_key_pressed(KeyboardKey::KEY_ESCAPE) || sampled.toggle_menu_pressed {
+                    } else if !match_ended
+                        && (self.rl.is_key_pressed(KeyboardKey::KEY_ESCAPE) || sampled.toggle_menu_pressed)
+                    {
                         self.show_overlay_menu = !self.show_overlay_menu;
                         self.sfx.play(SfxId::UiMove, 0.5, 1.0, self.elapsed);
                     }
@@ -709,13 +721,13 @@ fn main() {
     #[cfg(target_os = "emscripten")]
     let (mut rl, thread) = raylib::init()
         .size(init_w, init_h)
-        .title("Xianting | 弦庭 3v3 MOBA")
+        .title("Starisle | 星屿战纪 3v3 MOBA")
         .build();
     #[cfg(not(target_os = "emscripten"))]
     let (mut rl, thread) = raylib::init()
         .size(init_w, init_h)
         .resizable()
-        .title("Xianting | 弦庭 3v3 MOBA")
+        .title("Starisle | 星屿战纪 3v3 MOBA")
         .build();
     rl.set_exit_key(None);
     #[cfg(not(target_os = "emscripten"))]
@@ -745,6 +757,7 @@ fn main() {
         prev_player_level: 1,
         prev_player_tiers: [0; 3],
         prev_outcome: MatchOutcome::Ongoing,
+        outcome_timer: 0.0,
         accum: 0.0,
         elapsed: 0.0,
         show_overlay_menu: false,

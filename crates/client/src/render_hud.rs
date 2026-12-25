@@ -1,5 +1,5 @@
 use raylib::prelude::*;
-use xianting_sim::hero::hero_spec;
+use xianting_sim::hero::{effective_skill_range, hero_spec};
 use xianting_sim::input::{PadInputProcessor, UpgradeChoice};
 use xianting_sim::map::{Lane, Team};
 use xianting_sim::world::{MatchOutcome, SimWorld, LEVEL_XP, MAX_LEVEL, TICK_RATE};
@@ -226,19 +226,19 @@ pub fn draw_hud(
     if world.outcome != MatchOutcome::Ongoing {
         let (msg, col) = match (world.outcome, lang) {
             (MatchOutcome::Winner(Team::Blue), Lang::Zh) => {
-                ("蓝方胜利！（R：再战 | M：主菜单）", Color::new(96, 214, 255, 255))
+                ("蓝方胜利！（A：再战 | B：主菜单）", Color::new(96, 214, 255, 255))
             }
             (MatchOutcome::Winner(Team::Red), Lang::Zh) => {
-                ("红方胜利！（R：再战 | M：主菜单）", Color::new(255, 108, 108, 255))
+                ("红方胜利！（A：再战 | B：主菜单）", Color::new(255, 108, 108, 255))
             }
-            (MatchOutcome::Draw, Lang::Zh) => ("平局！（R：再战 | M：主菜单）", Color::GOLD),
+            (MatchOutcome::Draw, Lang::Zh) => ("平局！（A：再战 | B：主菜单）", Color::GOLD),
             (MatchOutcome::Winner(Team::Blue), Lang::En) => {
-                ("BLUE VICTORY!  (R: Rematch | M: Menu)", Color::new(96, 214, 255, 255))
+                ("BLUE VICTORY!  (A: Rematch | B: Menu)", Color::new(96, 214, 255, 255))
             }
             (MatchOutcome::Winner(Team::Red), Lang::En) => {
-                ("RED VICTORY!  (R: Rematch | M: Menu)", Color::new(255, 108, 108, 255))
+                ("RED VICTORY!  (A: Rematch | B: Menu)", Color::new(255, 108, 108, 255))
             }
-            (MatchOutcome::Draw, Lang::En) => ("MATCH DRAW!  (R: Rematch | M: Menu)", Color::GOLD),
+            (MatchOutcome::Draw, Lang::En) => ("MATCH DRAW!  (A: Rematch | B: Menu)", Color::GOLD),
             (MatchOutcome::Ongoing, _) => ("", Color::GOLD),
         };
         let fs = if compact { 15 } else { 21 };
@@ -269,18 +269,18 @@ fn draw_top_scoreboard(
 
     let boss_tag = if world.boss.alive {
         match (world.boss.stage, lang) {
-            (1, Lang::Zh) => "初鸣首领已现！".to_string(),
-            (2, Lang::Zh) => "共鸣首领已现！".to_string(),
-            (_, Lang::Zh) => "终章首领已现！".to_string(),
-            (1, Lang::En) => "BOSS I LIVE!".to_string(),
-            (2, Lang::En) => "BOSS II LIVE!".to_string(),
-            (_, Lang::En) => "FINALE BOSS!".to_string(),
+            (1, Lang::Zh) => "古代魔像已现！".to_string(),
+            (2, Lang::Zh) => "暴走魔像已现！".to_string(),
+            (_, Lang::Zh) => "泰坦巨像已现！".to_string(),
+            (1, Lang::En) => "GOLEM LIVE!".to_string(),
+            (2, Lang::En) => "RAMPAGE LIVE!".to_string(),
+            (_, Lang::En) => "TITAN LIVE!".to_string(),
         }
     } else {
         let rem = world.boss.next_spawn_tick.saturating_sub(world.tick) / TICK_RATE;
         match lang {
-            Lang::Zh => format!("首领 {:02}:{:02}", rem / 60, rem % 60),
-            Lang::En => format!("BOSS {:02}:{:02}", rem / 60, rem % 60),
+            Lang::Zh => format!("巨像 {:02}:{:02}", rem / 60, rem % 60),
+            Lang::En => format!("TITAN {:02}:{:02}", rem / 60, rem % 60),
         }
     };
 
@@ -512,6 +512,27 @@ fn draw_minimap(
         let r = if is_p { 3.2 } else { 2.4 };
         d.draw_circle(p.x as i32, p.y as i32, r + 0.8, Color::BLACK);
         d.draw_circle(p.x as i32, p.y as i32, r, c);
+    }
+
+    // When holding Attack (A/J), display player's attack & unlocked skill ranges on the minimap
+    // (especially useful for long-range skills that extend beyond the camera viewport).
+    let ph = &world.heroes[player_idx];
+    if ph.alive && ph.show_all_ranges {
+        let pp = to_mm(ph.pos.x, ph.pos.y);
+        unsafe {
+            raylib::ffi::BeginScissorMode(mx as i32, my as i32, mw as i32, mh as i32);
+        }
+        d.draw_circle_lines(pp.x as i32, pp.y as i32, ph.attack_range * sx, COLOR_RANGE_ATTACK);
+        let skill_cols = [COLOR_RANGE_S1, COLOR_RANGE_S2, COLOR_RANGE_S3];
+        for s in 0..3 {
+            if ph.upgrades[s].is_unlocked() {
+                let r = effective_skill_range(ph.id, s, &ph.upgrades[s]) * sx;
+                d.draw_circle_lines(pp.x as i32, pp.y as i32, r, skill_cols[s]);
+            }
+        }
+        unsafe {
+            raylib::ffi::EndScissorMode();
+        }
     }
 
     let (vx0, vy0, vx1, vy1) = cam_rect;

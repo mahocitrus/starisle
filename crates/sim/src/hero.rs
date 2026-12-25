@@ -179,10 +179,10 @@ const fn opt(
 
 pub const PAN_SPEC: HeroSpec = HeroSpec {
     id: HeroId::Pan,
-    name_zh: "磐",
-    name_en: "Pan",
-    title_zh: "鼓卫",
-    title_en: "Drum Warden",
+    name_zh: "巴斯",
+    name_en: "Bast",
+    title_zh: "圣盾骑士",
+    title_en: "Aegis Knight",
     role_zh: "主坦 / 战坦 / 开团",
     role_en: "Tank / Bruiser / Engage",
     base_max_hp: 960.0,
@@ -199,8 +199,8 @@ pub const PAN_SPEC: HeroSpec = HeroSpec {
     regen_per_lvl: 1.4,
     skills: [
         SkillSpec {
-            name_zh: "震鼓",
-            name_en: "Drum",
+            name_zh: "盾击",
+            name_en: "Slam",
             base_tag: SkillTag::Aoe,
             base_range: 185.0,
             base_cooldown: 6.0,
@@ -218,8 +218,8 @@ pub const PAN_SPEC: HeroSpec = HeroSpec {
             ],
         },
         SkillSpec {
-            name_zh: "护律",
-            name_en: "Ward",
+            name_zh: "战旗",
+            name_en: "Banner",
             base_tag: SkillTag::Aoe,
             base_range: 220.0,
             base_cooldown: 8.5,
@@ -237,7 +237,7 @@ pub const PAN_SPEC: HeroSpec = HeroSpec {
             ],
         },
         SkillSpec {
-            name_zh: "破阵",
+            name_zh: "壁垒",
             name_en: "Rush",
             base_tag: SkillTag::Dash,
             base_range: 280.0,
@@ -260,10 +260,10 @@ pub const PAN_SPEC: HeroSpec = HeroSpec {
 
 pub const JING_SPEC: HeroSpec = HeroSpec {
     id: HeroId::Jing,
-    name_zh: "镜",
-    name_en: "Jing",
-    title_zh: "回响",
-    title_en: "Mirror Echo",
+    name_zh: "露娜",
+    name_en: "Lyra",
+    title_zh: "星界刺客",
+    title_en: "Astral Blade",
     role_zh: "刺客 / 吸血法刺 / 游击",
     role_en: "Assassin / Skirmisher",
     base_max_hp: 800.0,
@@ -280,7 +280,7 @@ pub const JING_SPEC: HeroSpec = HeroSpec {
     regen_per_lvl: 1.0,
     skills: [
         SkillSpec {
-            name_zh: "折光",
+            name_zh: "星斩",
             name_en: "Slash",
             base_tag: SkillTag::Dir,
             base_range: 175.0,
@@ -299,8 +299,8 @@ pub const JING_SPEC: HeroSpec = HeroSpec {
             ],
         },
         SkillSpec {
-            name_zh: "镜影",
-            name_en: "Mirror",
+            name_zh: "星影",
+            name_en: "Prism",
             base_tag: SkillTag::Dash,
             base_range: 260.0,
             base_cooldown: 8.0,
@@ -318,8 +318,8 @@ pub const JING_SPEC: HeroSpec = HeroSpec {
             ],
         },
         SkillSpec {
-            name_zh: "穿镜",
-            name_en: "Dash",
+            name_zh: "星跃",
+            name_en: "Blink",
             base_tag: SkillTag::Dash,
             base_range: 270.0,
             base_cooldown: 7.5,
@@ -341,10 +341,10 @@ pub const JING_SPEC: HeroSpec = HeroSpec {
 
 pub const CEN_SPEC: HeroSpec = HeroSpec {
     id: HeroId::Cen,
-    name_zh: "岑",
-    name_en: "Cen",
-    title_zh: "弦弓",
-    title_en: "Stringbow",
+    name_zh: "罗宾",
+    name_en: "Robin",
+    title_zh: "翡翠游侠",
+    title_en: "Sky Ranger",
     role_zh: "狙击 / 机枪 / 陷阱猎手",
     role_en: "Marksman / Sniper / Trapper",
     base_max_hp: 780.0,
@@ -361,7 +361,7 @@ pub const CEN_SPEC: HeroSpec = HeroSpec {
     regen_per_lvl: 0.8,
     skills: [
         SkillSpec {
-            name_zh: "弦矢",
+            name_zh: "疾射",
             name_en: "Volley",
             base_tag: SkillTag::Dir,
             base_range: 380.0,
@@ -380,7 +380,7 @@ pub const CEN_SPEC: HeroSpec = HeroSpec {
             ],
         },
         SkillSpec {
-            name_zh: "绊弦",
+            name_zh: "捕夹",
             name_en: "Trap",
             base_tag: SkillTag::Aoe,
             base_range: 180.0,
@@ -399,7 +399,7 @@ pub const CEN_SPEC: HeroSpec = HeroSpec {
             ],
         },
         SkillSpec {
-            name_zh: "贯弦",
+            name_zh: "穿云",
             name_en: "Snipe",
             base_tag: SkillTag::Dir,
             base_range: 680.0,
@@ -422,9 +422,9 @@ pub const CEN_SPEC: HeroSpec = HeroSpec {
 
 pub const JIN_SPEC: HeroSpec = HeroSpec {
     id: HeroId::Jin,
-    name_zh: "烬",
-    name_en: "Jin",
-    title_zh: "炉匠",
+    name_zh: "托尔",
+    name_en: "Tor",
+    title_zh: "熔炉铁匠",
     title_en: "Forge Smith",
     role_zh: "灼烧血坦 / 狂战 / 重锤",
     role_en: "Juggernaut / Burn Tank / Siege",
@@ -442,7 +442,7 @@ pub const JIN_SPEC: HeroSpec = HeroSpec {
     regen_per_lvl: 1.5,
     skills: [
         SkillSpec {
-            name_zh: "锻锤",
+            name_zh: "重锤",
             name_en: "Smash",
             base_tag: SkillTag::Dir,
             base_range: 165.0,
@@ -461,7 +461,7 @@ pub const JIN_SPEC: HeroSpec = HeroSpec {
             ],
         },
         SkillSpec {
-            name_zh: "炉心",
+            name_zh: "熔炉",
             name_en: "Furnace",
             base_tag: SkillTag::Aoe,
             base_range: 170.0,
@@ -480,7 +480,7 @@ pub const JIN_SPEC: HeroSpec = HeroSpec {
             ],
         },
         SkillSpec {
-            name_zh: "铁锁",
+            name_zh: "铁砧",
             name_en: "Anvil",
             base_tag: SkillTag::Aoe,
             base_range: 340.0,
@@ -503,10 +503,10 @@ pub const JIN_SPEC: HeroSpec = HeroSpec {
 
 pub const LAN_SPEC: HeroSpec = HeroSpec {
     id: HeroId::Lan,
-    name_zh: "岚",
-    name_en: "Lan",
-    title_zh: "笛灵",
-    title_en: "Flute Spirit",
+    name_zh: "西尔",
+    name_en: "Syl",
+    title_zh: "风语祭司",
+    title_en: "Wind Druid",
     role_zh: "治疗辅助 / 控场 / 风行射手",
     role_en: "Support / Enchanter / Kiter",
     base_max_hp: 810.0,
@@ -523,7 +523,7 @@ pub const LAN_SPEC: HeroSpec = HeroSpec {
     regen_per_lvl: 1.1,
     skills: [
         SkillSpec {
-            name_zh: "清风",
+            name_zh: "疾风",
             name_en: "Gust",
             base_tag: SkillTag::Dir,
             base_range: 420.0,
@@ -542,7 +542,7 @@ pub const LAN_SPEC: HeroSpec = HeroSpec {
             ],
         },
         SkillSpec {
-            name_zh: "润音",
+            name_zh: "圣咏",
             name_en: "Hymn",
             base_tag: SkillTag::Aoe,
             base_range: 260.0,
@@ -561,7 +561,7 @@ pub const LAN_SPEC: HeroSpec = HeroSpec {
             ],
         },
         SkillSpec {
-            name_zh: "飓律",
+            name_zh: "风暴",
             name_en: "Gale",
             base_tag: SkillTag::Aoe,
             base_range: 230.0,
@@ -584,10 +584,10 @@ pub const LAN_SPEC: HeroSpec = HeroSpec {
 
 pub const MO_SPEC: HeroSpec = HeroSpec {
     id: HeroId::Mo,
-    name_zh: "墨",
-    name_en: "Mo",
-    title_zh: "判官",
-    title_en: "Ink Arbiter",
+    name_zh: "诺克斯",
+    name_en: "Nox",
+    title_zh: "暗影符师",
+    title_en: "Rune Mage",
     role_zh: "炮台法师 / 地形控场",
     role_en: "Artillery Mage / Zone Control",
     base_max_hp: 790.0,
@@ -604,8 +604,8 @@ pub const MO_SPEC: HeroSpec = HeroSpec {
     regen_per_lvl: 0.9,
     skills: [
         SkillSpec {
-            name_zh: "泼墨",
-            name_en: "Splash",
+            name_zh: "暗球",
+            name_en: "Orb",
             base_tag: SkillTag::Dir,
             base_range: 380.0,
             base_cooldown: 5.0,
@@ -623,8 +623,8 @@ pub const MO_SPEC: HeroSpec = HeroSpec {
             ],
         },
         SkillSpec {
-            name_zh: "墨壁",
-            name_en: "Inkwall",
+            name_zh: "符壁",
+            name_en: "Runewall",
             base_tag: SkillTag::Dir,
             base_range: 240.0,
             base_cooldown: 10.0,
@@ -642,7 +642,7 @@ pub const MO_SPEC: HeroSpec = HeroSpec {
             ],
         },
         SkillSpec {
-            name_zh: "判笔",
+            name_zh: "裁决",
             name_en: "Verdict",
             base_tag: SkillTag::Aoe,
             base_range: 480.0,
@@ -665,10 +665,10 @@ pub const MO_SPEC: HeroSpec = HeroSpec {
 
 pub const XIAO_SPEC: HeroSpec = HeroSpec {
     id: HeroId::Xiao,
-    name_zh: "枭",
-    name_en: "Xiao",
-    title_zh: "链影",
-    title_en: "Chain Owl",
+    name_zh: "维恩",
+    name_en: "Vane",
+    title_zh: "锁链猎手",
+    title_en: "Chain Hunter",
     role_zh: "钩锁开团 / 嗜血战刺",
     role_en: "Hook Tank / Drain Bruiser",
     base_max_hp: 880.0,
@@ -685,7 +685,7 @@ pub const XIAO_SPEC: HeroSpec = HeroSpec {
     regen_per_lvl: 1.2,
     skills: [
         SkillSpec {
-            name_zh: "钩链",
+            name_zh: "钩锁",
             name_en: "Hook",
             base_tag: SkillTag::Dir,
             base_range: 380.0,
@@ -704,7 +704,7 @@ pub const XIAO_SPEC: HeroSpec = HeroSpec {
             ],
         },
         SkillSpec {
-            name_zh: "血刃",
+            name_zh: "影刃",
             name_en: "Reap",
             base_tag: SkillTag::Aoe,
             base_range: 165.0,
@@ -746,10 +746,10 @@ pub const XIAO_SPEC: HeroSpec = HeroSpec {
 
 pub const LI_SPEC: HeroSpec = HeroSpec {
     id: HeroId::Li,
-    name_zh: "璃",
-    name_en: "Li",
-    title_zh: "霜铃",
-    title_en: "Frost Bell",
+    name_zh: "芙蕾",
+    name_en: "Freya",
+    title_zh: "冰霜魔女",
+    title_en: "Frost Mage",
     role_zh: "冰甲法坦 / 碎冰爆发 / 风筝",
     role_en: "Frost Tank / Burst Mage / Kiter",
     base_max_hp: 840.0,
@@ -766,7 +766,7 @@ pub const LI_SPEC: HeroSpec = HeroSpec {
     regen_per_lvl: 1.0,
     skills: [
         SkillSpec {
-            name_zh: "冰锥",
+            name_zh: "冰枪",
             name_en: "Shard",
             base_tag: SkillTag::Dir,
             base_range: 420.0,
@@ -785,7 +785,7 @@ pub const LI_SPEC: HeroSpec = HeroSpec {
             ],
         },
         SkillSpec {
-            name_zh: "霜甲",
+            name_zh: "冰甲",
             name_en: "Frostplate",
             base_tag: SkillTag::Aoe,
             base_range: 175.0,
@@ -804,7 +804,7 @@ pub const LI_SPEC: HeroSpec = HeroSpec {
             ],
         },
         SkillSpec {
-            name_zh: "寒潮",
+            name_zh: "暴雪",
             name_en: "Blizzard",
             base_tag: SkillTag::Aoe,
             base_range: 320.0,
@@ -827,10 +827,10 @@ pub const LI_SPEC: HeroSpec = HeroSpec {
 
 pub const SHUO_SPEC: HeroSpec = HeroSpec {
     id: HeroId::Shuo,
-    name_zh: "朔",
-    name_en: "Shuo",
-    title_zh: "枪骑",
-    title_en: "Lance Rider",
+    name_zh: "兰斯",
+    name_en: "Lance",
+    title_zh: "圣殿枪骑",
+    title_en: "Sky Lancer",
     role_zh: "长枪战士 / 冲阵先锋 / 单带",
     role_en: "Lancer / Diver / Splitpusher",
     base_max_hp: 870.0,
@@ -847,7 +847,7 @@ pub const SHUO_SPEC: HeroSpec = HeroSpec {
     regen_per_lvl: 1.2,
     skills: [
         SkillSpec {
-            name_zh: "挑枪",
+            name_zh: "突刺",
             name_en: "Thrust",
             base_tag: SkillTag::Dir,
             base_range: 240.0,
@@ -866,7 +866,7 @@ pub const SHUO_SPEC: HeroSpec = HeroSpec {
             ],
         },
         SkillSpec {
-            name_zh: "疾步",
+            name_zh: "冲锋",
             name_en: "Stride",
             base_tag: SkillTag::Dash,
             base_range: 200.0,
@@ -885,7 +885,7 @@ pub const SHUO_SPEC: HeroSpec = HeroSpec {
             ],
         },
         SkillSpec {
-            name_zh: "破军",
+            name_zh: "破阵",
             name_en: "Charge",
             base_tag: SkillTag::Dash,
             base_range: 390.0,
@@ -908,10 +908,10 @@ pub const SHUO_SPEC: HeroSpec = HeroSpec {
 
 pub const KUI_SPEC: HeroSpec = HeroSpec {
     id: HeroId::Kui,
-    name_zh: "傀",
-    name_en: "Kui",
-    title_zh: "机巧",
-    title_en: "Automaton",
+    name_zh: "吉兹",
+    name_en: "Giz",
+    title_zh: "发条工匠",
+    title_en: "Clockworker",
     role_zh: "阵地堡垒 / 爆破推塔 / 召唤",
     role_en: "Engineer / Turrets / Siege",
     base_max_hp: 820.0,
@@ -928,7 +928,7 @@ pub const KUI_SPEC: HeroSpec = HeroSpec {
     regen_per_lvl: 1.0,
     skills: [
         SkillSpec {
-            name_zh: "哨塔",
+            name_zh: "炮塔",
             name_en: "Turret",
             base_tag: SkillTag::Aoe,
             base_range: 280.0,
@@ -947,7 +947,7 @@ pub const KUI_SPEC: HeroSpec = HeroSpec {
             ],
         },
         SkillSpec {
-            name_zh: "机偶",
+            name_zh: "发条兵",
             name_en: "BombBot",
             base_tag: SkillTag::Aoe,
             base_range: 340.0,

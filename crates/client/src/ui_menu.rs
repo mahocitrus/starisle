@@ -116,8 +116,8 @@ impl MainMenuState {
 
         // Title emblem
         let title = match lang {
-            Lang::Zh => "弦庭  XIANTING",
-            Lang::En => "XIANTING",
+            Lang::Zh => "星屿战纪  STARISLE",
+            Lang::En => "STARISLE",
         };
         let title_fs = if compact { 28 } else { 46 };
         let tw = font.measure_text(title, title_fs);
@@ -133,8 +133,8 @@ impl MainMenuState {
         );
 
         let sub = match lang {
-            Lang::Zh => "3v3 双线竞技场  |  v0.24 双语版",
-            Lang::En => "3v3 TWIN-LANE ARENA  |  v0.24",
+            Lang::Zh => "3v3 浮空岛竞技场  |  v0.26 双语版",
+            Lang::En => "3v3 SKY-ISLE ARENA  |  v0.26",
         };
         let sub_fs = if compact { 13 } else { 18 };
         let sub_w = font.measure_text(sub, sub_fs);
@@ -216,8 +216,8 @@ impl MainMenuState {
             let lfs = if compact { 12 } else { 16 };
             let step = if compact { 19 } else { 30 };
             let header = match lang {
-                Lang::Zh => "弦庭 · 操作与核心规则",
-                Lang::En => "HOW TO PLAY XIANTING",
+                Lang::Zh => "星屿战纪 · 操作与核心规则",
+                Lang::En => "HOW TO PLAY STARISLE",
             };
             font.draw_text(header, mx + 16, my + 12, tfs, Color::GOLD);
             let lines = match lang {
@@ -227,7 +227,7 @@ impl MainMenuState {
                     "技能：X/K（1技能）、Y/L（2技能）、B/I（3技能）",
                     "实时升级：长按技能键 + 左右选分支（全程不暂停）",
                     "无商店无金币：最大生命值决定自动锁敌优先级",
-                    "中央首领 5:00 与 10:00 刷新（击杀全队 +1 技能点）",
+                    "中央魔像 5:00 与 10:00 降临（击杀全队 +1 技能点）",
                     "摧毁敌方两座门塔即可解锁水晶核，先破核者胜",
                 ],
                 Lang::En => [
@@ -236,7 +236,7 @@ impl MainMenuState {
                     "Skills: X/K (S1), Y/L (S2), B/I (S3)",
                     "Upgrade Live: Hold S1/S2/S3 + Left/Right (No Pause!)",
                     "No Shop/Gold: Max HP sets auto-target priority",
-                    "Boss spawns at 5:00 & 10:00 (+1 SP to whole team)",
+                    "Golem spawns at 5:00 & 10:00 (+1 SP to whole team)",
                     "Destroy both enemy Gate Towers to unlock their Core",
                 ],
             };

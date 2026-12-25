@@ -172,32 +172,32 @@ pub fn banner_message(kind: BannerKind, team: Team, lang: Lang) -> String {
             }
         }
         (BannerKind::BossSpawned(stage), Lang::Zh) => match stage {
-            1 => "初鸣首领降临中央！".to_string(),
-            2 => "共鸣首领降临中央！".to_string(),
-            _ => "终章首领降临中央！".to_string(),
+            1 => "古代魔像降临中央！".to_string(),
+            2 => "暴走魔像降临中央！".to_string(),
+            _ => "泰坦巨像降临中央！".to_string(),
         },
         (BannerKind::BossSpawned(stage), Lang::En) => match stage {
-            1 => "FIRST BOSS SPAWNED!".to_string(),
-            2 => "RESONANCE BOSS SPAWNED!".to_string(),
-            _ => "FINALE BOSS SPAWNED!".to_string(),
+            1 => "ANCIENT GOLEM SPAWNED!".to_string(),
+            2 => "RAMPAGE GOLEM SPAWNED!".to_string(),
+            _ => "ARCANE TITAN SPAWNED!".to_string(),
         },
         (BannerKind::BossSlain(stage), Lang::Zh) => {
             let side = if team == Team::Blue { "蓝方" } else { "红方" };
             let buff = match stage {
-                1 => "破门律",
-                2 => "强推律 + 攻城巨兵",
-                _ => "终结律 + 强化攻城兵",
+                1 => "破城祝福",
+                2 => "攻城狂潮 + 投石车",
+                _ => "终焉之力 + 强化攻城兵",
             };
-            format!("{}击杀首领！（全队经验 + {}）", side, buff)
+            format!("{}击杀巨像！（全队经验 + {}）", side, buff)
         }
         (BannerKind::BossSlain(stage), Lang::En) => {
             let side = if team == Team::Blue { "BLUE" } else { "RED" };
             let buff = match stage {
-                1 => "SIEGE I",
-                2 => "SIEGE II + CATAPULTS",
-                _ => "FINALE BUFF + MEGA SIEGE",
+                1 => "SIEGE BLESSING",
+                2 => "SIEGE SURGE + CATAPULTS",
+                _ => "TITAN WRATH + MEGA SIEGE",
             };
-            format!("{} SLAIN BOSS! (TEAM XP + {})", side, buff)
+            format!("{} SLAIN TITAN! (TEAM XP + {})", side, buff)
         }
     }
 }
