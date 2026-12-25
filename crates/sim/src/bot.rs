@@ -12,7 +12,7 @@ use crate::world::{SimWorld, TelegraphShape};
 ///    with clean waypoint routing around the inner sanctuary cliffs and jungle dividers.
 pub fn decide_bot_command(world: &SimWorld, hero_index: usize) -> HeroCommand {
     let h = &world.heroes[hero_index];
-    if !h.alive {
+    if !h.alive || world.tick < 120 {
         return HeroCommand::default();
     }
 

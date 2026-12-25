@@ -174,13 +174,13 @@ impl MapLayout {
     pub fn hero_spawn_pos(&self, team: Team, slot: usize) -> Vec2 {
         let base = self.fountain_pos(team);
         let dx = match team {
-            Team::Blue => 68.0,
-            Team::Red => -68.0,
+            Team::Blue => 58.0,
+            Team::Red => -58.0,
         };
         let dy = match slot {
-            0 => -72.0,
+            0 => -54.0,
             1 => 0.0,
-            _ => 72.0,
+            _ => 54.0,
         };
         Vec2::new(base.x + dx, base.y + dy)
     }

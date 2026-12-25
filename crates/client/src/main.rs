@@ -1,6 +1,7 @@
 mod render_entities;
 mod render_hud;
 mod render_map;
+mod ui_menu;
 
 use std::env;
 
@@ -18,6 +19,7 @@ use crate::render_entities::{
 };
 use crate::render_hud::draw_hud;
 use crate::render_map::draw_map_terrain;
+use crate::ui_menu::{DraftOutcome, DraftState, MainMenuAction, MainMenuState, MenuInput};
 
 #[cfg(target_os = "emscripten")]
 #[repr(C)]
@@ -70,9 +72,20 @@ struct SampledControls {
     toggle_menu_pressed: bool,
     cycle_hero_pressed: bool,
     restart_pressed: bool,
+    menu_input: MenuInput,
 }
 
-fn sample_controls(rl: &RaylibHandle, swap_ab: bool) -> SampledControls {
+#[derive(Default, Clone, Copy)]
+struct NavLatch {
+    up: bool,
+    down: bool,
+    left: bool,
+    right: bool,
+    confirm: bool,
+    back: bool,
+}
+
+fn sample_controls(rl: &RaylibHandle, swap_ab: bool, latch: &mut NavLatch) -> SampledControls {
     let mut mx = 0.0f32;
     let mut my = 0.0f32;
     let mut attack_down = false;
@@ -80,6 +93,13 @@ fn sample_controls(rl: &RaylibHandle, swap_ab: bool) -> SampledControls {
     let mut toggle_menu_pressed = false;
     let mut cycle_hero_pressed = false;
     let mut restart_pressed = false;
+
+    let mut nav_up = false;
+    let mut nav_down = false;
+    let mut nav_left = false;
+    let mut nav_right = false;
+    let mut nav_confirm = false;
+    let mut nav_back = false;
 
     #[cfg(target_os = "emscripten")]
     if let Some(web) = poll_web_input() {
@@ -115,25 +135,43 @@ fn sample_controls(rl: &RaylibHandle, swap_ab: bool) -> SampledControls {
         toggle_menu_pressed |= pressed(13); // Start
         cycle_hero_pressed |= pressed(12) || pressed(8) || pressed(9); // Select / L1 / R1
         restart_pressed |= pressed(12) && down(13);
+
+        nav_up |= down(0) || web.sticks[1] < -0.55;
+        nav_down |= down(1) || web.sticks[1] > 0.55;
+        nav_left |= down(2) || web.sticks[0] < -0.55;
+        nav_right |= down(3) || web.sticks[0] > 0.55;
+        nav_confirm |= down(bit_a) || down(13);
+        nav_back |= down(bit_b);
     }
 
     if rl.is_key_down(KeyboardKey::KEY_A) || rl.is_key_down(KeyboardKey::KEY_LEFT) {
         mx = -1.0;
+        nav_left = true;
     }
     if rl.is_key_down(KeyboardKey::KEY_D) || rl.is_key_down(KeyboardKey::KEY_RIGHT) {
         mx = 1.0;
+        nav_right = true;
     }
     if rl.is_key_down(KeyboardKey::KEY_W) || rl.is_key_down(KeyboardKey::KEY_UP) {
         my = -1.0;
+        nav_up = true;
     }
     if rl.is_key_down(KeyboardKey::KEY_S) || rl.is_key_down(KeyboardKey::KEY_DOWN) {
         my = 1.0;
+        nav_down = true;
     }
 
     attack_down |= rl.is_key_down(KeyboardKey::KEY_J);
     skill_down[0] |= rl.is_key_down(KeyboardKey::KEY_K);
     skill_down[1] |= rl.is_key_down(KeyboardKey::KEY_L);
     skill_down[2] |= rl.is_key_down(KeyboardKey::KEY_I);
+
+    nav_confirm |= rl.is_key_down(KeyboardKey::KEY_J)
+        || rl.is_key_down(KeyboardKey::KEY_ENTER)
+        || rl.is_key_down(KeyboardKey::KEY_SPACE);
+    nav_back |= rl.is_key_down(KeyboardKey::KEY_ESCAPE)
+        || rl.is_key_down(KeyboardKey::KEY_BACKSPACE)
+        || rl.is_key_down(KeyboardKey::KEY_I);
 
     if rl.is_gamepad_available(0) {
         let ax = rl.get_gamepad_axis_movement(0, GamepadAxis::GAMEPAD_AXIS_LEFT_X);
@@ -146,15 +184,31 @@ fn sample_controls(rl: &RaylibHandle, swap_ab: bool) -> SampledControls {
         }
         if rl.is_gamepad_button_down(0, GamepadButton::GAMEPAD_BUTTON_LEFT_FACE_LEFT) {
             mx = -1.0;
+            nav_left = true;
         }
         if rl.is_gamepad_button_down(0, GamepadButton::GAMEPAD_BUTTON_LEFT_FACE_RIGHT) {
             mx = 1.0;
+            nav_right = true;
         }
         if rl.is_gamepad_button_down(0, GamepadButton::GAMEPAD_BUTTON_LEFT_FACE_UP) {
             my = -1.0;
+            nav_up = true;
         }
         if rl.is_gamepad_button_down(0, GamepadButton::GAMEPAD_BUTTON_LEFT_FACE_DOWN) {
             my = 1.0;
+            nav_down = true;
+        }
+        if ax < -0.55 {
+            nav_left = true;
+        }
+        if ax > 0.55 {
+            nav_right = true;
+        }
+        if ay < -0.55 {
+            nav_up = true;
+        }
+        if ay > 0.55 {
+            nav_down = true;
         }
 
         let btn_a = if swap_ab {
@@ -173,11 +227,34 @@ fn sample_controls(rl: &RaylibHandle, swap_ab: bool) -> SampledControls {
         skill_down[1] |= rl.is_gamepad_button_down(0, GamepadButton::GAMEPAD_BUTTON_RIGHT_FACE_UP);
         skill_down[2] |= rl.is_gamepad_button_down(0, btn_b);
 
+        nav_confirm |= rl.is_gamepad_button_down(0, btn_a)
+            || rl.is_gamepad_button_down(0, GamepadButton::GAMEPAD_BUTTON_MIDDLE_RIGHT);
+        nav_back |= rl.is_gamepad_button_down(0, btn_b);
+
         toggle_menu_pressed |= rl.is_gamepad_button_pressed(0, GamepadButton::GAMEPAD_BUTTON_MIDDLE_RIGHT);
         cycle_hero_pressed |= rl.is_gamepad_button_pressed(0, GamepadButton::GAMEPAD_BUTTON_MIDDLE_LEFT);
         restart_pressed |= rl.is_gamepad_button_pressed(0, GamepadButton::GAMEPAD_BUTTON_MIDDLE_LEFT)
             && rl.is_gamepad_button_down(0, GamepadButton::GAMEPAD_BUTTON_MIDDLE_RIGHT);
     }
+
+    let menu_input = MenuInput {
+        up: nav_up && !latch.up,
+        down: nav_down && !latch.down,
+        left: nav_left && !latch.left,
+        right: nav_right && !latch.right,
+        confirm: nav_confirm && !latch.confirm,
+        back: nav_back && !latch.back,
+        mouse_pos: rl.get_mouse_position(),
+        mouse_clicked: rl.is_mouse_button_pressed(MouseButton::MOUSE_BUTTON_LEFT),
+    };
+    *latch = NavLatch {
+        up: nav_up,
+        down: nav_down,
+        left: nav_left,
+        right: nav_right,
+        confirm: nav_confirm,
+        back: nav_back,
+    };
 
     SampledControls {
         raw: RawPadInput {
@@ -189,14 +266,26 @@ fn sample_controls(rl: &RaylibHandle, swap_ab: bool) -> SampledControls {
         toggle_menu_pressed,
         cycle_hero_pressed,
         restart_pressed,
+        menu_input,
     }
+}
+
+enum AppScreen {
+    MainMenu(MainMenuState),
+    Draft(DraftState),
+    InMatch,
 }
 
 struct GameState {
     rl: RaylibHandle,
     thread: RaylibThread,
     swap_ab: bool,
+    screen: AppScreen,
+    nav_latch: NavLatch,
     world: SimWorld,
+    drafted_blue: [HeroId; 3],
+    drafted_red: [HeroId; 3],
+    match_counter: u64,
     pad: PadInputProcessor,
     vfx: VfxState,
     player_hero_idx: usize,
@@ -210,6 +299,19 @@ struct GameState {
 }
 
 impl GameState {
+    fn start_new_match(&mut self, blue: [HeroId; 3], red: [HeroId; 3]) {
+        self.match_counter += 1;
+        self.drafted_blue = blue;
+        self.drafted_red = red;
+        self.world = SimWorld::new(blue, red, 2026 + self.match_counter * 97);
+        self.pad = PadInputProcessor::default();
+        self.vfx = VfxState::default();
+        self.player_hero_idx = 0; // Player is always Blue #1 (their drafted hero)
+        self.accum = 0.0;
+        self.show_overlay_menu = false;
+        self.screen = AppScreen::InMatch;
+    }
+
     fn ingest_sim_events(&mut self) {
         for &ev in &self.world.events {
             match ev {
@@ -333,66 +435,112 @@ impl GameState {
             }
         }
 
-        let sampled = sample_controls(&self.rl, self.swap_ab);
-
-        if self.rl.is_key_pressed(KeyboardKey::KEY_ONE) {
-            self.player_hero_idx = 0;
-        } else if self.rl.is_key_pressed(KeyboardKey::KEY_TWO) {
-            self.player_hero_idx = 1;
-        } else if self.rl.is_key_pressed(KeyboardKey::KEY_THREE) {
-            self.player_hero_idx = 2;
-        } else if sampled.cycle_hero_pressed {
-            self.player_hero_idx = (self.player_hero_idx + 1) % 3;
-        }
-
-        if self.rl.is_key_pressed(KeyboardKey::KEY_R)
-            || sampled.restart_pressed
-            || (self.world.outcome != MatchOutcome::Ongoing && sampled.toggle_menu_pressed)
-        {
-            self.world = SimWorld::new(
-                [HeroId::Pan, HeroId::Jing, HeroId::Cen],
-                [HeroId::Pan, HeroId::Jing, HeroId::Cen],
-                2026 + self.world.tick as u64,
-            );
-            self.pad = PadInputProcessor::default();
-            self.vfx = VfxState::default();
-        } else if self.rl.is_key_pressed(KeyboardKey::KEY_ESCAPE) || sampled.toggle_menu_pressed {
-            self.show_overlay_menu = !self.show_overlay_menu;
-        }
-
         let frame_dt = self.rl.get_frame_time().min(0.08);
         self.elapsed += frame_dt;
-        self.vfx.update(frame_dt);
+        let sw = self.rl.get_screen_width();
+        let sh = self.rl.get_screen_height();
+        let sampled = sample_controls(&self.rl, self.swap_ab, &mut self.nav_latch);
 
-        self.accum += frame_dt;
-        while self.accum >= DT {
-            self.accum -= DT;
-            let p_sp = self.world.heroes[self.player_hero_idx].skill_points;
-            let p_tiers = self.world.heroes[self.player_hero_idx].skill_tiers();
-            let player_cmd = self.pad.update(sampled.raw, p_sp, p_tiers);
-
-            let mut cmds = [HeroCommand::default(); 6];
-            for i in 0..6 {
-                cmds[i] = if i == self.player_hero_idx {
-                    player_cmd
-                } else {
-                    decide_bot_command(&self.world, i)
-                };
+        match &mut self.screen {
+            AppScreen::MainMenu(menu) => {
+                let action = menu.update(sampled.menu_input, sw, sh);
+                match action {
+                    MainMenuAction::StartDraft => {
+                        let seed = 2026 + self.match_counter * 53 + (self.elapsed * 100.0) as u64;
+                        self.screen = AppScreen::Draft(DraftState::new(true, seed));
+                    }
+                    MainMenuAction::StartQuickPick => {
+                        let seed = 2026 + self.match_counter * 53 + (self.elapsed * 100.0) as u64;
+                        self.screen = AppScreen::Draft(DraftState::new(false, seed));
+                    }
+                    MainMenuAction::None => {}
+                }
             }
-            self.world.step(&cmds);
-            self.ingest_sim_events();
+            AppScreen::Draft(draft) => {
+                let outcome = draft.update(sampled.menu_input, frame_dt, sw, sh);
+                match outcome {
+                    DraftOutcome::InProgress => {}
+                    DraftOutcome::BackToMenu => {
+                        self.screen = AppScreen::MainMenu(MainMenuState::default());
+                    }
+                    DraftOutcome::StartMatch { blue_team, red_team } => {
+                        self.start_new_match(blue_team, red_team);
+                    }
+                }
+            }
+            AppScreen::InMatch => {
+                if self.rl.is_key_pressed(KeyboardKey::KEY_M) {
+                    self.screen = AppScreen::MainMenu(MainMenuState::default());
+                    self.show_overlay_menu = false;
+                } else {
+                    if self.rl.is_key_pressed(KeyboardKey::KEY_ONE) {
+                        self.player_hero_idx = 0;
+                    } else if self.rl.is_key_pressed(KeyboardKey::KEY_TWO) {
+                        self.player_hero_idx = 1;
+                    } else if self.rl.is_key_pressed(KeyboardKey::KEY_THREE) {
+                        self.player_hero_idx = 2;
+                    } else if sampled.cycle_hero_pressed {
+                        self.player_hero_idx = (self.player_hero_idx + 1) % 3;
+                    }
+
+                    if self.rl.is_key_pressed(KeyboardKey::KEY_R)
+                        || sampled.restart_pressed
+                        || (self.world.outcome != MatchOutcome::Ongoing && sampled.toggle_menu_pressed)
+                    {
+                        self.start_new_match(self.drafted_blue, self.drafted_red);
+                    } else if self.rl.is_key_pressed(KeyboardKey::KEY_ESCAPE) || sampled.toggle_menu_pressed {
+                        self.show_overlay_menu = !self.show_overlay_menu;
+                    }
+
+                    self.vfx.update(frame_dt);
+
+                    self.accum += frame_dt;
+                    while self.accum >= DT {
+                        self.accum -= DT;
+                        let p_sp = self.world.heroes[self.player_hero_idx].skill_points;
+                        let p_tiers = self.world.heroes[self.player_hero_idx].skill_tiers();
+                        let player_cmd = self.pad.update(sampled.raw, p_sp, p_tiers);
+
+                        let mut cmds = [HeroCommand::default(); 6];
+                        for i in 0..6 {
+                            cmds[i] = if i == self.player_hero_idx {
+                                player_cmd
+                            } else {
+                                decide_bot_command(&self.world, i)
+                            };
+                        }
+                        self.world.step(&cmds);
+                        self.ingest_sim_events();
+                    }
+                }
+            }
         }
 
-        draw_frame(
-            &mut self.rl,
-            &self.thread,
-            &self.world,
-            &self.vfx,
-            self.player_hero_idx,
-            &self.pad,
-            self.show_overlay_menu,
-            self.elapsed,
-        );
+        // Render current screen
+        match &self.screen {
+            AppScreen::MainMenu(menu) => {
+                draw_backdrop_and_ui(&mut self.rl, &self.thread, &self.world, self.elapsed, |d, w, h, t| {
+                    menu.draw(d, w, h, t);
+                });
+            }
+            AppScreen::Draft(draft) => {
+                draw_backdrop_and_ui(&mut self.rl, &self.thread, &self.world, self.elapsed, |d, w, h, t| {
+                    draft.draw(d, w, h, t);
+                });
+            }
+            AppScreen::InMatch => {
+                draw_match_frame(
+                    &mut self.rl,
+                    &self.thread,
+                    &self.world,
+                    &self.vfx,
+                    self.player_hero_idx,
+                    &self.pad,
+                    self.show_overlay_menu,
+                    self.elapsed,
+                );
+            }
+        }
 
         #[cfg(target_os = "emscripten")]
         if !self.reported_ready {
@@ -433,15 +581,17 @@ fn main() {
     #[cfg(not(target_os = "emscripten"))]
     rl.set_target_fps(TICK_RATE);
 
+    let default_team = [HeroId::Pan, HeroId::Jing, HeroId::Cen];
     let state = GameState {
         rl,
         thread,
         swap_ab,
-        world: SimWorld::new(
-            [HeroId::Pan, HeroId::Jing, HeroId::Cen],
-            [HeroId::Pan, HeroId::Jing, HeroId::Cen],
-            2026,
-        ),
+        screen: AppScreen::MainMenu(MainMenuState::default()),
+        nav_latch: NavLatch::default(),
+        world: SimWorld::new(default_team, default_team, 2026),
+        drafted_blue: default_team,
+        drafted_red: default_team,
+        match_counter: 0,
         pad: PadInputProcessor::default(),
         vfx: VfxState::default(),
         player_hero_idx: 0,
@@ -471,8 +621,52 @@ fn main() {
     }
 }
 
+/// Renders a scenic, gently panning view of the 2.5D octagonal arena behind the Main Menu & Draft.
+fn draw_backdrop_and_ui<F>(
+    rl: &mut RaylibHandle,
+    thread: &RaylibThread,
+    world: &SimWorld,
+    time: f32,
+    draw_ui: F,
+) where
+    F: FnOnce(&mut RaylibDrawHandle<'_>, i32, i32, f32),
+{
+    let sw = rl.get_screen_width();
+    let sh = rl.get_screen_height();
+    let sw_f = sw as f32;
+    let sh_f = sh as f32;
+    let zoom = (sw_f / 1450.0).min(sh_f / 860.0).clamp(0.36, 0.95);
+    let cam_x = world.map.width * 0.5 + (time * 0.22).sin() * 240.0;
+    let cam_y = world.map.height * 0.5 + (time * 0.16).cos() * 110.0;
+    let half_vw = (sw_f * 0.5) / zoom;
+    let half_vh = (sh_f * 0.5) / zoom;
+
+    let camera = Camera2D {
+        offset: Vector2::new(sw_f * 0.5, sh_f * 0.5),
+        target: Vector2::new(cam_x, cam_y),
+        rotation: 0.0,
+        zoom,
+    };
+
+    let mut d = rl.begin_drawing(thread);
+    d.clear_background(Color::new(24, 68, 96, 255));
+    {
+        let mut m = d.begin_mode2D(camera);
+        draw_map_terrain(
+            &mut m,
+            world,
+            time,
+            cam_x - half_vw - 100.0,
+            cam_x + half_vw + 100.0,
+            cam_y - half_vh - 100.0,
+            cam_y + half_vh + 100.0,
+        );
+    }
+    draw_ui(&mut d, sw, sh, time);
+}
+
 #[allow(clippy::too_many_arguments)]
-fn draw_frame(
+fn draw_match_frame(
     rl: &mut RaylibHandle,
     thread: &RaylibThread,
     world: &SimWorld,
@@ -484,7 +678,6 @@ fn draw_frame(
 ) {
     let sw = rl.get_screen_width() as f32;
     let sh = rl.get_screen_height() as f32;
-    // Slightly wider tactical zoom so twin lanes & cliff walls frame cleanly on 508x286 and 960x720.
     let zoom = (sw / 1140.0).min(sh / 680.0).clamp(0.46, 1.25);
     let focus = world.heroes[player_hero_idx].pos;
     let half_vw = (sw * 0.5) / zoom;

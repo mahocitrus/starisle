@@ -56,6 +56,26 @@ pub fn draw_hud(
         );
     }
 
+    // 4b. Opening Match Start Countdown (all 6 heroes depart from home base together)
+    if world.outcome == MatchOutcome::Ongoing && world.tick < 155 {
+        let (msg, col) = if world.tick < 60 {
+            ("DEPLOY FROM BASE: 2", Color::GOLD)
+        } else if world.tick < 120 {
+            ("DEPLOY FROM BASE: 1", Color::GOLD)
+        } else {
+            ("FIGHT!", Color::new(92, 248, 168, 255))
+        };
+        let fs = if compact { 16 } else { 26 };
+        let tw = d.measure_text(msg, fs);
+        let bw = tw + 34;
+        let bh = if compact { 30 } else { 44 };
+        let bx = (sw - bw) / 2;
+        let by = sh / 2 - bh / 2 - if compact { 26 } else { 48 };
+        d.draw_rectangle(bx, by, bw, bh, Color::new(12, 18, 28, 220));
+        d.draw_rectangle_lines(bx, by, bw, bh, col);
+        d.draw_text(msg, (sw - tw) / 2, by + (bh - fs) / 2, fs, col);
+    }
+
     // 5. Respawn Banner when player hero is dead
     if !h.alive && world.outcome == MatchOutcome::Ongoing {
         let secs = (h.respawn_ticks as f32 / TICK_RATE as f32).ceil() as i32;
@@ -117,7 +137,7 @@ pub fn draw_hud(
     // 8. Non-Pausing Overlay Menu (Start / Esc)
     if show_overlay_menu {
         let mw = if compact { 250 } else { 300 };
-        let mh = if compact { 66 } else { 80 };
+        let mh = if compact { 82 } else { 98 };
         let mx = (sw - mw) / 2;
         let my = if compact { 48 } else { 64 };
         d.draw_rectangle(mx, my, mw, mh, Color::new(12, 16, 24, 236));
@@ -125,15 +145,16 @@ pub fn draw_hud(
         let fs = if compact { 11 } else { 13 };
         d.draw_text("MENU (LIVE - NO PAUSE)", mx + 14, my + 8, fs, Color::SKYBLUE);
         d.draw_text("1/2/3 or Select: Switch Hero", mx + 14, my + 26, fs, Color::RAYWHITE);
-        d.draw_text("R: Restart | Esc/Start: Close", mx + 14, my + 44, fs, Color::LIGHTGRAY);
+        d.draw_text("R: Rematch | M: Main Menu / BP", mx + 14, my + 44, fs, Color::GOLD);
+        d.draw_text("Esc / Start: Close Overlay", mx + 14, my + 62, fs, Color::LIGHTGRAY);
     }
 
     // 9. Victory / Defeat Overlay
     if world.outcome != MatchOutcome::Ongoing {
         let (msg, col) = match world.outcome {
-            MatchOutcome::Winner(Team::Blue) => ("BLUE VICTORY!  (R / Start)", Color::new(96, 214, 255, 255)),
-            MatchOutcome::Winner(Team::Red) => ("RED VICTORY!  (R / Start)", Color::new(255, 108, 108, 255)),
-            MatchOutcome::Draw => ("MATCH DRAW!  (R / Start)", Color::GOLD),
+            MatchOutcome::Winner(Team::Blue) => ("BLUE VICTORY!  (R: Rematch | M: Menu)", Color::new(96, 214, 255, 255)),
+            MatchOutcome::Winner(Team::Red) => ("RED VICTORY!  (R: Rematch | M: Menu)", Color::new(255, 108, 108, 255)),
+            MatchOutcome::Draw => ("MATCH DRAW!  (R: Rematch | M: Menu)", Color::GOLD),
             MatchOutcome::Ongoing => ("", Color::GOLD),
         };
         let fs = if compact { 15 } else { 20 };

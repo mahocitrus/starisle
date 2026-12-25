@@ -573,3 +573,74 @@ pub fn draw_hp_bar<T: RaylibDraw>(
         m.draw_text(&lv.to_string(), x - 11, yi - 1, 10, Color::RAYWHITE);
     }
 }
+
+/// Draws a scalable 2.5D inked hero portrait for the BP Draft & roster cards.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_hero_portrait<T: RaylibDraw>(
+    m: &mut T,
+    id: HeroId,
+    cx: f32,
+    cy: f32,
+    primary: Color,
+    accent: Color,
+    scale: f32,
+    time: f32,
+) {
+    let ink = Color::new(18, 22, 28, 255);
+    let r = 22.0 * scale;
+    let bob = (time * 3.0).sin() * 2.0 * scale;
+    let y = cy - bob;
+
+    m.draw_ellipse(cx as i32, (cy + 14.0 * scale) as i32, r + 2.0 * scale, 7.0 * scale, Color::new(10, 14, 22, 130));
+    match id {
+        HeroId::Pan => {
+            m.draw_circle((cx - 12.0 * scale) as i32, (y - 3.0 * scale) as i32, 11.0 * scale, ink);
+            m.draw_circle((cx - 12.0 * scale) as i32, (y - 3.0 * scale) as i32, 8.5 * scale, Color::new(178, 118, 56, 255));
+            m.draw_circle(cx as i32, y as i32, r + 2.0 * scale, ink);
+            m.draw_circle(cx as i32, y as i32, r, primary);
+            m.draw_circle(cx as i32, (y - 6.0 * scale) as i32, 11.0 * scale, ink);
+            m.draw_circle(cx as i32, (y - 6.0 * scale) as i32, 8.5 * scale, Color::new(212, 218, 228, 255));
+            m.draw_circle((cx + 14.0 * scale) as i32, (y + 4.0 * scale) as i32, 12.0 * scale, ink);
+            m.draw_circle((cx + 14.0 * scale) as i32, (y + 4.0 * scale) as i32, 9.5 * scale, accent);
+            m.draw_circle((cx + 14.0 * scale) as i32, (y + 4.0 * scale) as i32, 4.5 * scale, primary);
+        }
+        HeroId::Jing => {
+            m.draw_circle(cx as i32, y as i32, r + 2.0 * scale, ink);
+            m.draw_circle(cx as i32, y as i32, r, primary);
+            m.draw_circle(cx as i32, (y - 5.0 * scale) as i32, 10.0 * scale, ink);
+            m.draw_circle(cx as i32, (y - 5.0 * scale) as i32, 8.0 * scale, Color::new(242, 246, 255, 255));
+            for k in 0..3 {
+                let ang = time * 3.2 + k as f32 * 2.094;
+                let sx = cx + ang.cos() * (r + 7.0 * scale);
+                let sy = y + ang.sin() * (r + 2.0 * scale);
+                m.draw_circle(sx as i32, sy as i32, 5.0 * scale, ink);
+                m.draw_circle(sx as i32, sy as i32, 3.6 * scale, Color::new(152, 244, 255, 255));
+            }
+        }
+        HeroId::Cen => {
+            m.draw_circle(cx as i32, y as i32, r + 2.0 * scale, ink);
+            m.draw_circle(cx as i32, y as i32, r, primary);
+            m.draw_circle(cx as i32, (y - 5.0 * scale) as i32, 10.0 * scale, ink);
+            m.draw_circle(cx as i32, (y - 5.0 * scale) as i32, 8.0 * scale, accent);
+            let bx = cx + 14.0 * scale;
+            m.draw_line_ex(
+                Vector2::new(bx, y - 13.0 * scale),
+                Vector2::new(bx, y + 13.0 * scale),
+                3.5 * scale,
+                ink,
+            );
+            m.draw_line_ex(
+                Vector2::new(bx, y - 13.0 * scale),
+                Vector2::new(bx, y + 13.0 * scale),
+                2.0 * scale,
+                Color::new(236, 188, 92, 255),
+            );
+            m.draw_line_ex(
+                Vector2::new(cx, y),
+                Vector2::new(cx + 24.0 * scale, y),
+                2.2 * scale,
+                Color::WHITE,
+            );
+        }
+    }
+}
