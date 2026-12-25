@@ -51,6 +51,13 @@ BLITZ_BOSS_SPAWN_TIMES = (150.0, 300.0)
 BLITZ_GOLD_MULT = 1.6
 BLITZ_STRUCTURE_HP_MULT = 0.8
 BLITZ_COOLDOWN_MULT = 0.75
+RUNE_POSITIONS = ((780.0, 720.0), (1140.0, 720.0))
+RUNE_RADIUS = 16.0
+RUNE_PICKUP_RADIUS = 26.0
+RUNE_RESPAWN = 55.0
+RUNE_HEAL_PCT = 0.15
+RUNE_SPEED_BUFF_PCT = 0.12
+RUNE_SPEED_BUFF_DURATION = 4.0
 FIRST_WAVE = 5.0
 WAVE_INTERVAL = 20.0
 BOSS_SPAWN_TIMES = (300.0, 600.0)
@@ -474,6 +481,7 @@ class Game:
             {"unit": None, "respawn_at": CAMP_INITIAL_SPAWN, "pos": CAMP_POSITIONS[0]},
             {"unit": None, "respawn_at": CAMP_INITIAL_SPAWN, "pos": CAMP_POSITIONS[1]},
         ]
+        self.runes: list[dict] = [{"pos": pos, "respawn_at": 0.0} for pos in RUNE_POSITIONS]
         self.towers: dict[int, dict[str, Unit]] = {0: {}, 1: {}}
         self.cores: dict[int, Unit] = {}
         self.blue_keys = list(blue_keys)
@@ -1577,6 +1585,25 @@ class Game:
             if dist(h.x, h.y, BASE_CENTERS[h.team][0], BASE_CENTERS[h.team][1]) <= BASE_HEAL_RADIUS:
                 h.hp = min(h.max_hp, h.hp + h.max_hp * 0.12 * dt)
 
+    def update_runes(self, dt: float) -> None:
+        for rune in self.runes:
+            if self.time < rune["respawn_at"]:
+                continue
+            rx, ry = rune["pos"]
+            for h in self.heroes:
+                if not h.alive or dist(h.x, h.y, rx, ry) > RUNE_PICKUP_RADIUS:
+                    continue
+                h.hp = min(h.max_hp, h.hp + h.max_hp * RUNE_HEAL_PCT)
+                self._apply_speed_buff(h, RUNE_SPEED_BUFF_PCT, RUNE_SPEED_BUFF_DURATION)
+                self.add_particles(rx, ry, (140, 255, 215), 12, speed=100.0, ttl=0.6, size=2.8, gravity=-18.0)
+                self.add_fx(rx, ry, 30, (140, 255, 215), 0.45, "回复符")
+                self.cue("heal")
+                rune["respawn_at"] = self.time + RUNE_RESPAWN
+                if h is self.human:
+                    self.add_log(f"{h.name} 拾取回复符：回复 {int(RUNE_HEAL_PCT * 100)}% 最大生命并短暂加速")
+                    self.add_announcement("回复符 · 生命回复 + 短暂加速", 2.4)
+                break
+
     # -------------------------------------------------------------- effect tick
     def _apply_projectile_hit(self, p: Projectile, target: Unit) -> None:
         data = p.data
@@ -1838,6 +1865,7 @@ class Game:
         self.update_neutrals(dt)
         self.update_effects(dt)
         self.update_hero_passives(dt)
+        self.update_runes(dt)
         # End conditions.
         if not self.over and self.time >= self.match_duration:
             self.settle_timeout()

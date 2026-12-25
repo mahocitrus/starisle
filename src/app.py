@@ -24,6 +24,7 @@ from .game import (
     GEAR_BY_ID,
     GEAR_UPGRADES,
     MAX_LEVEL,
+    RUNE_RADIUS,
     TOWER_POSITIONS,
     Game,
     assign_roles,
@@ -605,6 +606,7 @@ class App:
                 "跟随小兵沿上、下两路推进。先拆两座门塔，再伤害并击破敌方核心。",
                 "补刀、击败英雄、清野和击杀 Boss 都给经验与金币；连杀 3 次以上有额外终结赏金。",
                 "中央 Boss 会按顶部倒计时出现；击杀后全队 +1 升级点，等级最高 6 级。",
+                "河道两侧的回复符可回复 15% 最大生命并加速 4 秒，55 秒后重生。",
                 "阵亡后会在基地重生。时间到仍未分胜负，会按核心耐久、再按门塔总耐久判定。",
             ]),
             ("操作：自动索敌，专注走位", [
@@ -1183,7 +1185,7 @@ class App:
         for line in controls:
             self._draw_text(s, line, 18, MUTED, (CANVAS_W // 2, y), False, "center")
             y += 25
-        self._draw_text(s, "v0.18 · 训练任务清单 / 全队数据 / 英雄档案 / 极速对决 / 装备双分支 · 队友与对手由 bot 控制", 16, "#7896A8", (CANVAS_W // 2, 700), False, "center")
+        self._draw_text(s, "v0.19 · 河道回复符 / 训练任务清单 / 全队数据 / 极速对决 / 装备双分支 · 队友与对手由 bot 控制", 16, "#7896A8", (CANVAS_W // 2, 700), False, "center")
 
     def _hero_emblem(self, surf: pygame.Surface, cx: int, cy: int, r: int, key: str, ring=None, dim: bool = False) -> None:
         data = HEROES[key]
@@ -1346,6 +1348,7 @@ class App:
         world = self._world_layer
         world.blit(self.world_bg, (0, 0))
         self._draw_zones(world, g)
+        self._draw_runes(world, g)
         self._draw_units(world, g)
         self._draw_beams_and_fx(world, g)
         camera = self._camera_view(g)
@@ -1393,6 +1396,12 @@ class App:
                 int(round(inner.y + y / WORLD_H * inner.h)),
             )
 
+        for rune in g.runes:
+            if g.time < rune["respawn_at"]:
+                continue
+            rx, ry = point(*rune["pos"])
+            pygame.draw.circle(s, rgb("#0E3A36"), (rx, ry), 3)
+            pygame.draw.circle(s, rgb("#8DFFD4"), (rx, ry), 3, 1)
         for u in g.units:
             if not u.alive:
                 continue
@@ -1503,6 +1512,17 @@ class App:
         img = self.F(size, bold).render(text, True, color[:3])
         img.set_alpha(color[3] if len(color) > 3 else 255)
         surf.blit(img, img.get_rect(**{anchor: center}))
+
+    def _draw_runes(self, s: pygame.Surface, g: Game) -> None:
+        for rune in g.runes:
+            if g.time < rune["respawn_at"]:
+                continue
+            px, py = self._P(*rune["pos"])
+            pulse = int(2 + 2 * math.sin(g.time * 4.0 + rune["pos"][0] * 0.01))
+            radius = int(RUNE_RADIUS * WORLD_SCALE) + pulse
+            pygame.draw.circle(s, rgb("#0E3A36"), (px, py), radius)
+            pygame.draw.circle(s, rgb("#8DFFD4"), (px, py), radius, 2)
+            self._draw_text(s, "+", 22, "#C8FFF0", (px, py), True, "center")
 
     def _draw_units(self, s: pygame.Surface, g: Game) -> None:
         # Structures / minions / neutrals, then heroes.  Draw back-to-front by y.

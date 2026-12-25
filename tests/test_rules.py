@@ -19,6 +19,11 @@ from src.game import (
     MATCH_DURATION,
     MAX_LEVEL,
     PASSIVE_GOLD_RATE,
+    RUNE_HEAL_PCT,
+    RUNE_POSITIONS,
+    RUNE_RESPAWN,
+    RUNE_SPEED_BUFF_DURATION,
+    RUNE_SPEED_BUFF_PCT,
     TOWER_AGGRO_SECONDS,
     XP_NEXT,
     Game,
@@ -774,6 +779,35 @@ class BlitzModeTests(unittest.TestCase):
         g.update(0.02)
         self.assertTrue(g.over)
         self.assertEqual(g.reason, "draw")
+
+
+class RuneTests(unittest.TestCase):
+    def test_runes_start_active_on_walkable_river_positions(self):
+        g = new_game()
+        self.assertEqual(len(g.runes), 2)
+        self.assertEqual({rune["pos"] for rune in g.runes}, set(RUNE_POSITIONS))
+        for rune in g.runes:
+            self.assertTrue(is_walkable(*rune["pos"]))
+            self.assertEqual(rune["respawn_at"], 0.0)
+
+    def test_rune_heals_grants_speed_and_respawns(self):
+        g = new_game(time=10.0)
+        h = g.human
+        h.x, h.y = RUNE_POSITIONS[0]
+        h.hp = h.max_hp * 0.5
+        before = h.hp
+        g.update_runes(0.016)
+        self.assertAlmostEqual(h.hp, before + h.max_hp * RUNE_HEAL_PCT)
+        self.assertAlmostEqual(h.speed_buff_pct, RUNE_SPEED_BUFF_PCT)
+        self.assertGreater(h.speed_buff_until, g.time)
+        self.assertAlmostEqual(h.speed_buff_until, g.time + RUNE_SPEED_BUFF_DURATION)
+        self.assertAlmostEqual(g.runes[0]["respawn_at"], g.time + RUNE_RESPAWN)
+        h.hp = before
+        g.update_runes(0.016)
+        self.assertAlmostEqual(h.hp, before)
+        g.time = g.runes[0]["respawn_at"] + 0.01
+        g.update_runes(0.016)
+        self.assertGreater(h.hp, before)
 
 
 class GearUpgradeTests(unittest.TestCase):

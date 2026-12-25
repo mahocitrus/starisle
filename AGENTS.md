@@ -10,6 +10,7 @@
 - **发布补丁 v0.16.1**：因 Gizlet Store 对 `v0.16.0` 的扫描长时间停在 `scanning`，将版本号提升到 0.16.1 重新发布；可玩代码与 v0.16.0 完全一致。`v0.16.0` 的 GitHub Release 与 Store 记录可能仍在，但 Play online 以 Store 标记的稳定版为准。
 - **当前 v0.17.0**：结算结果页新增 `result_page` 两页切换（`X` 切换），`_draw_scoreboard()` 绘制全队六人数据行（阵营、英雄、Lv／装备数、击败／阵亡／助攻、伤害、金币）、MVP（伤害 + 击败×500 + 助攻×150）与双方击败／总伤害汇总；总览页脚提示 `X 查看全队数据`。
 - **当前 v0.18.0**：训练场（`practice=True`）开启五步实时任务清单：`App.training_tasks` 含 `move/basic/skill/shop/upgrade`。`start_game()` 为训练场初始化这些任务与锚点／普攻、技能冷却快照；`_handle_game()` 每次 `g.update()` 后调用 `_update_training_tasks()`，根据移动≥28、普攻冷却升高、任意技能冷却升高、拥有装备、任意技能等级>0 打勾；`_draw_hud()` 在左上角绘制进度面板，全部完成后显示绿色「训练任务完成！」。标准／极速模式不显示。
+- **当前 v0.19.0**：河道新增两个回复符（`RUNE_POSITIONS=((780,720),(1140,720))`，`RUNE_PICKUP_RADIUS=26`、`RUNE_RADIUS=16`、`RUNE_RESPAWN=55.0`、`RUNE_HEAL_PCT=0.15`、`RUNE_SPEED_BUFF_PCT=0.12`、`RUNE_SPEED_BUFF_DURATION=4.0`）。`Game.runes` 在 `__init__` 初始化，`update_runes(dt)` 在 `Game.update()` 末尾、结算前调用：存活英雄进入范围即回复 15% 最大生命、获得 12% 移速 4 秒，位置进入 55 秒重生（`respawn_at`）；人类拾取写日志并播报，`_draw_runes()` 在世界层、`_draw_minimap()` 在小地图绘制可用回复符；新手第 1 页已加入说明。
 - 发布通过 `.github/workflows/store-ci.yml`。每次推送到 `main` 都会发布开发版；在 `main` 的历史提交上推送与版本一致的标签（例如 `v0.17.0`）会发布稳定版。CI 的 `package-web` 作业构建并测试网页包，`packages` 汇合两个目标的产物。Gizlet 的 reusable workflow 目前把 Store 的 `scanning` 状态当成异常；等扫描变成 `ready` 后对失败 job 执行 `gh run rerun --failed` 即可，不要因此改动或重打产物。Store 的扫描任务偶尔会长时间停在 `scanning` 直到 CI 15 分钟超时；`v0.12.0` 时一次空提交触发的新开发版扫描成功，可作为下次卡住时的重试方式。
 - 仓库已公开，Gizlet GitHub App 已获授权。Gizlet 当前只对公开仓库开放 **Play online**；私有仓库即使有网页包也不会得到 play_url。
 - 每次推送或发布前先在本地跑完测试、项目检查和打包检查。
@@ -96,9 +97,9 @@
 - `./scripts/dev.sh check`（Gizlet `check-project.py`，目标是 0 error、0 warning）。
 - `./scripts/dev.sh package all`，或分别构建 `package` 与 `package wasm32-unknown-emscripten`；网页包需要先有 `dist/web`。
 
-当前本地记录：`scripts/dev.py test` 通过（当前 86 个，以实际输出为准），`scripts/dev.py check` 为 0 error、0 warning，`scripts/dev.py web` 与 `scripts/dev.py test-web` 通过（standalone 与 sandboxed frame 两项），`scripts/dev.py package all` 生成 Gizlet OS 与网页两个 `.gzl`。线上状态以 GitHub Actions 与 Gizlet Store 的实际验证为准。Store 图标、封面和 1024×768 截图位于 `store/`，来源与许可证记录在 `ASSETS.md`。
+当前本地记录：`scripts/dev.py test` 通过（当前 88 个，以实际输出为准），`scripts/dev.py check` 为 0 error、0 warning，`scripts/dev.py web` 与 `scripts/dev.py test-web` 通过（standalone 与 sandboxed frame 两项），`scripts/dev.py package all` 生成 Gizlet OS 与网页两个 `.gzl`。线上状态以 GitHub Actions 与 Gizlet Store 的实际验证为准。Store 图标、封面和 1024×768 截图位于 `store/`，来源与许可证记录在 `ASSETS.md`。
 
-## 已知简化（v0.1 延续到 v0.18）
+## 已知简化（v0.1 延续到 v0.19）
 
 - 技能升级中，每个技能的第 3 级现已至少有一项英雄专属质变（第三技能两项都是专属）；前两次升级仍共用通用模板，设计稿里 180 个专属升级尚未全部实现。
 - 每处野点是一个简化的野怪群单位。
