@@ -4,11 +4,15 @@ Welcome to Xianting — a fifteen-minute 3v3 single-player MOBA of twin-lane res
 
 **New in v0.2:** browser play. Open Xianting on gizlet.io and choose **Play online** to play the same offline bot match in your browser; the Gizlet OS version remains available.
 
+**New in v0.2.1:** the match view is a zoomed camera that follows your hero, with a compact minimap in the lower-right corner.
+
 ## How a match unfolds
 
 A pick-and-ban draft uses all ten heroes: after alternating bans and picks, choose which of Blue's three drafted heroes to control; bots play the other two.
 
 Two lanes wrap a central jungle with two small camps. Each side has two gate towers and a core; the core cannot be attacked until both towers fall. At 5:00 and 10:00 the central Boss appears; killing it gives every teammate +1 upgrade point.
+
+The match camera zooms in and follows the hero you control. The lower-right minimap shows all units, towers, cores, camps and the Boss, with a gold rectangle for the current view.
 
 ## Growing stronger
 

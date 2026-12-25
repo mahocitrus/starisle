@@ -42,6 +42,10 @@ from .heroes import HEROES, HERO_ORDER, ROLE_LABEL
 
 CANVAS_W, CANVAS_H = 960, 720
 WORLD_SCALE = 1.5
+# The match camera is a zoomed follow view, not the full arena.  1.7 on top of
+# the map canvas scale shows about 376 x 282 design units around the player.
+CAMERA_ZOOM = 1.7
+MINIMAP_RECT = pygame.Rect(776, 510, 170, 128)
 
 ROOT = Path(__file__).resolve().parents[1]
 FONT_PATH = ROOT / "assets" / "fonts" / "NotoSansSC-Variable.ttf"
@@ -139,6 +143,7 @@ class App:
         else:
             self.window = pygame.display.set_mode((CANVAS_W, CANVAS_H), pygame.RESIZABLE)
         self.canvas = pygame.Surface((CANVAS_W, CANVAS_H)).convert()
+        self._world_layer = pygame.Surface((CANVAS_W, CANVAS_H)).convert()
         self.clock = pygame.time.Clock()
         self.running = True
         self._fonts: dict[tuple[int, bool], pygame.font.Font] = {}
@@ -172,6 +177,7 @@ class App:
 
         self.map_bg = self._build_map_background()
         self._bg_dots = self._build_dots()
+        self._minimap_bg = self._build_minimap_bg()
 
     # ------------------------------------------------------------------ fonts
     def F(self, size: int, bold: bool = False) -> pygame.font.Font:
@@ -196,6 +202,13 @@ class App:
             for x in range(18, CANVAS_W, 39):
                 pygame.draw.circle(s, (24, 44, 56, 160), (x, y), 2)
         return s
+
+    def _build_minimap_bg(self) -> pygame.Surface:
+        mini = pygame.transform.smoothscale(self.map_bg, MINIMAP_RECT.size)
+        dim = pygame.Surface(MINIMAP_RECT.size, pygame.SRCALPHA)
+        dim.fill((5, 15, 22, 82))
+        mini.blit(dim, (0, 0))
+        return mini
 
     def _lane_canvas_points(self, lane: str) -> list[tuple[int, int]]:
         return [self._P(x, y) for x, y in (TOP_LANE if lane == "top" else BOT_LANE)]
@@ -274,10 +287,8 @@ class App:
                 for t in (0.25, 0.72):
                     mx, my = int(a[0] + (b[0] - a[0]) * t), int(a[1] + (b[1] - a[1]) * t)
                     pygame.draw.circle(s, (100, 144, 165), (mx, my), 2)
-        # Static map labels.
-        self._map_badge(s, "上路 · 兵线", self._P(320, 74), 22, MUTED)
-        self._map_badge(s, "下路 · 兵线", self._P(320, 406), 22, MUTED)
-        self._map_badge(s, "中央野区", self._P(320, 163), 19, rgb("#C6E0CE"))
+        # Lane names are not baked onto the map: the match camera zooms in, and
+        # the minimap plus the fixed HUD carry the overview now.
         return s
 
     def _map_badge(self, surf: pygame.Surface, text: str, center: tuple[int, int], size: int, color) -> None:
@@ -889,11 +900,86 @@ class App:
         g = self.game
         s = self.canvas
         assert g is not None
-        s.blit(self.map_bg, (0, 0))
-        self._draw_zones(s, g)
-        self._draw_units(s, g)
-        self._draw_beams_and_fx(s, g)
+        world = self._world_layer
+        world.blit(self.map_bg, (0, 0))
+        self._draw_zones(world, g)
+        self._draw_units(world, g)
+        self._draw_beams_and_fx(world, g)
+        camera = self._camera_view(g)
+        if camera is None:
+            s.blit(world, (0, 0))
+        else:
+            left, top, view_w, view_h = camera
+            crop = pygame.Rect(
+                int(round(left * WORLD_SCALE)),
+                int(round(top * WORLD_SCALE)),
+                int(round(view_w * WORLD_SCALE)),
+                int(round(view_h * WORLD_SCALE)),
+            )
+            crop.clamp_ip(world.get_rect())
+            s.blit(pygame.transform.smoothscale(world.subsurface(crop), (CANVAS_W, CANVAS_H)), (0, 0))
+        self._draw_minimap(s, g, camera)
         self._draw_hud(s, g)
+
+    def _camera_view(self, g: Game) -> tuple[float, float, float, float] | None:
+        """Return (left, top, width, height) in design units for the follow camera."""
+        human = g.human
+        if human is None:
+            return None
+        view_w = CANVAS_W / (WORLD_SCALE * CAMERA_ZOOM)
+        view_h = CANVAS_H / (WORLD_SCALE * CAMERA_ZOOM)
+        left = max(0.0, min(WORLD_W - view_w, human.x - view_w / 2.0))
+        top = max(0.0, min(WORLD_H - view_h, human.y - view_h / 2.0))
+        return left, top, view_w, view_h
+
+    def _draw_minimap(self, s: pygame.Surface, g: Game, camera: tuple[float, float, float, float] | None) -> None:
+        rect = MINIMAP_RECT
+        s.blit(self._minimap_bg, rect)
+        inner = rect.inflate(-10, -10)
+
+        def point(x: float, y: float) -> tuple[int, int]:
+            return (
+                int(round(inner.x + x / WORLD_W * inner.w)),
+                int(round(inner.y + y / WORLD_H * inner.h)),
+            )
+
+        for u in g.units:
+            if not u.alive:
+                continue
+            px, py = point(u.x, u.y)
+            team_col = rgb(BLUE if u.team == 0 else RED if u.team == 1 else GREEN)
+            if u.kind == "minion":
+                pygame.draw.circle(s, team_col, (px, py), 1)
+            elif u.kind == "tower":
+                pygame.draw.rect(s, team_col, pygame.Rect(px - 3, py - 3, 6, 6), border_radius=1)
+            elif u.kind == "core":
+                pygame.draw.circle(s, team_col, (px, py), 4)
+                pygame.draw.circle(s, rgb("#F3FCFF"), (px, py), 4, 1)
+            elif u.kind == "camp":
+                pygame.draw.circle(s, rgb("#9DDB9D"), (px, py), 2)
+            elif u.kind == "boss":
+                pygame.draw.circle(s, rgb(GOLD_LIGHT), (px, py), 4)
+                pygame.draw.circle(s, rgb("#9A6A21"), (px, py), 4, 1)
+        for h in g.heroes:
+            if not h.alive:
+                continue
+            px, py = point(h.x, h.y)
+            col = rgb(BLUE if h.team == 0 else RED)
+            if h is g.human:
+                pygame.draw.circle(s, rgb("#FFFFFF"), (px, py), 4)
+                pygame.draw.circle(s, col, (px, py), 3)
+            else:
+                pygame.draw.circle(s, col, (px, py), 3)
+        if camera is not None:
+            left, top, view_w, view_h = camera
+            view_rect = pygame.Rect(
+                int(round(inner.x + left / WORLD_W * inner.w)),
+                int(round(inner.y + top / WORLD_H * inner.h)),
+                max(2, int(round(view_w / WORLD_W * inner.w))),
+                max(2, int(round(view_h / WORLD_H * inner.h))),
+            )
+            pygame.draw.rect(s, rgb(GOLD_LIGHT), view_rect, 1)
+        pygame.draw.rect(s, rgb("#6C93A8"), rect.inflate(4, 4), 2, border_radius=8)
 
     def _draw_zones(self, s: pygame.Surface, g: Game) -> None:
         overlay = pygame.Surface((CANVAS_W, CANVAS_H), pygame.SRCALPHA)

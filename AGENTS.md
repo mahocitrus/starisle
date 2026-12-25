@@ -6,7 +6,7 @@
 
 实现并验证 v0.2 可玩的 3v3 机器人对战——Gizlet OS 原生包与浏览器版——并完成两个目标的打包、发布。发布路线已由用户于 2026-12-25 确认：**GitHub 发布**，目标为仓库 `mahocitrus/xianting`。该仓库最初为私有，后来用户同意改为公开以启用 Play online。不要再次询问路线，也不要添加 `hosted`（那是本机发布路线）。
 
-- v0.1.0 已上线，仅面向 Gizlet OS；v0.2.0 新增浏览器版。发布状态以 GitHub Actions 和 Gizlet Store 的实际验证为准。
+- v0.1.0 已上线，仅面向 Gizlet OS；v0.2.0 新增浏览器版；当前 v0.2.1 把整图视野改为跟随玩家的 1.7× 镜头并加入右下角小地图。发布状态以 GitHub Actions 和 Gizlet Store 的实际验证为准。
 - 发布通过 `.github/workflows/store-ci.yml`。每次推送到 `main` 都会发布开发版；在 `main` 的历史提交上推送与版本一致的标签（例如 `v0.2.0`）会发布稳定版。CI 的 `package-web` 作业构建并测试网页包，`packages` 汇合两个目标的产物。
 - 仓库已公开，Gizlet GitHub App 已获授权。Gizlet 当前只对公开仓库开放 **Play online**；私有仓库即使有网页包也不会得到 play_url。
 - 每次推送或发布前先在本地跑完测试、项目检查和打包检查。
@@ -58,7 +58,7 @@
 - `src/game.py`：纯 Python 对局模拟；不导入 pygame。
 - `src/bot.py`：简单机器人决策。
 - `src/draft.py`：十人全池 BP。
-- `src/app.py`：原生和网页共用的 pygame 输入、菜单、升级面板、绘制与网页帧逻辑。
+- `src/app.py`：原生和网页共用的 pygame 输入、菜单、升级面板、绘制与网页帧逻辑。对局先把全图绘到世界层，再用跟随 `game.human` 的 1.7× 镜头裁切放大；HUD 固定在屏幕坐标，右下角小地图显示全图、单位、当前视野框并标出玩家。`_camera_view()` 负责缩放与地图边界钳制。
 - `src/web_main.py`：浏览器帧入口；`boot`/`resize`/`step` 驱动同一个 `App`，`status` 给测试提供只读状态，`test_finish` 是测试钩子。
 - `web/index.html`、`web/handheld.css`、`web/handheld.js`：改编自 Gizlet MIT 手持外壳的独立页面外壳；在 player 中只保留画面。
 - `web/game.js`：加载 Pyodide 和 pygame-ce wheel、把源码／资源写入 MEMFS、同步视口、用 `requestAnimationFrame` 调用 `web_main.py` 的桥接代码；游戏逻辑不在这里。
@@ -88,7 +88,7 @@
 - `./scripts/dev.sh check`（Gizlet `check-project.py`，目标是 0 error、0 warning）。
 - `./scripts/dev.sh package all`，或分别构建 `package` 与 `package wasm32-unknown-emscripten`；网页包需要先有 `dist/web`。
 
-当前本地记录：`scripts/dev.py test` 通过（单元测试数量以实际输出为准），`scripts/dev.py check` 为 0 error、0 warning，`scripts/dev.py web` 与 `scripts/dev.py test-web` 通过（standalone 与 sandboxed frame 两项），`scripts/dev.py package all` 生成 Gizlet OS 与网页两个 `.gzl`。v0.2.0 的线上状态以 GitHub Actions 与 Gizlet Store 的实际验证为准。Store 图标、封面和 1024×768 截图位于 `store/`，来源与许可证记录在 `ASSETS.md`。
+当前本地记录：`scripts/dev.py test` 通过（当前 36 个，以实际输出为准），`scripts/dev.py check` 为 0 error、0 warning，`scripts/dev.py web` 与 `scripts/dev.py test-web` 通过（standalone 与 sandboxed frame 两项），`scripts/dev.py package all` 生成 Gizlet OS 与网页两个 `.gzl`。线上状态以 GitHub Actions 与 Gizlet Store 的实际验证为准。Store 图标、封面和 1024×768 截图位于 `store/`，来源与许可证记录在 `ASSETS.md`。
 
 ## 已知简化（v0.1 延续到 v0.2）
 

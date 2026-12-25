@@ -2,17 +2,17 @@
 
 一个原创的 3v3 单机机器人对战 MOBA 原型。玩家控制一名英雄，与两名机器人队友一起对抗三名机器人；十五分钟一局，双线、中央野区、两轮 Boss、门塔与核心。
 
-当前版本：**v0.2.0**，在 v0.1 可玩原型的基础上新增浏览器版。v0.1.0 已上线；v0.2.0 的发布状态以 GitHub Actions 和 Gizlet Store 的实际验证结果为准。
+当前版本：**v0.2.1**。v0.1 是仅 Gizlet OS 的可玩原型，v0.2 加入浏览器版；v0.2.1 把对局主画面从整张地图改为跟随玩家的缩放镜头，并在右下角加入小地图。
 
 ## 两种运行方式
 
 - **Gizlet OS 原生版**：`aarch64-unknown-linux-gnu` 包，使用 `github.com/gizlet/runtime-python` 共享运行时。
-- **浏览器版**：`wasm32-unknown-emscripten` 包。v0.2.0 的网页包随版本发布后，在 gizlet.io 的《弦庭》页面选择 **Play online** 即可在浏览器中游玩；发布前可在本地构建中试玩。Play online 是浏览器启动入口，仍然是离线单机机器人对战，不是联机模式。
+- **浏览器版**：`wasm32-unknown-emscripten` 包。在 gizlet.io 的《弦庭》页面选择 **Play online** 即可在浏览器中游玩；发布前可在本地构建中试玩。Play online 是浏览器启动入口，仍然是离线单机机器人对战，不是联机模式。
 - 单独打开网页构建（`dist/web/index.html`）时会显示 Gizlet 掌机外壳；在 gizlet.io 的 player 中只显示画面，由宿主提供外壳和输入。
 
 ## 发布路线
 
-发布路线是 **GitHub**（2026-12-25 用户确认）：公开仓库 `mahocitrus/xianting`，通过仓库内的 [Store CI 工作流](.github/workflows/store-ci.yml) 发布。推送到 `main` 会发布开发版；在 `main` 的历史提交上推送与版本一致的标签（例如 `v0.2.0`）会发布稳定版。仓库最初为私有，后经用户同意改为公开，因为 Gizlet 当前只对公开仓库开放 **Play online**。Gizlet GitHub App 已获仓库授权。
+发布路线是 **GitHub**（2026-12-25 用户确认）：公开仓库 `mahocitrus/xianting`，通过仓库内的 [Store CI 工作流](.github/workflows/store-ci.yml) 发布。推送到 `main` 会发布开发版；在 `main` 的历史提交上推送与版本一致的标签（例如 `v0.2.1`）会发布稳定版。仓库最初为私有，后经用户同意改为公开，因为 Gizlet 当前只对公开仓库开放 **Play online**。Gizlet GitHub App 已获仓库授权。
 
 CI 分别构建 Gizlet OS 与网页包：`package-web` 作业构建 `dist/web`、运行浏览器测试并打包网页 `.gzl`，再由汇合作业一起上传。发布结果以 GitHub Actions 和 Gizlet Store 的实际验证为准。
 
@@ -24,6 +24,7 @@ CI 分别构建 Gizlet OS 与网页包：`package-web` 作业构建 `dist/web`�
 - 三个技能各有三次升级，每次二选一，第三次质变。
 - 每名英雄 1–6 级；升级共得 5 点，两次 Boss 各给全队每人 1 点，单局最多 7 点。
 - 每方两座门塔、一个核心；两塔都倒后核心可被攻击。
+- 对局主画面为跟随玩家的缩放镜头（当前 1.7×）；右下角小地图显示双方单位、门塔、核心、野点、Boss 与当前视野框。
 - 首版所有敌人都是机器人；联机对战不在本版本范围内。
 
 设计资料位于 [design](design/)；完整英雄表和地图见其中的 Markdown 与 PNG 文件。

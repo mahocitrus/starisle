@@ -181,6 +181,28 @@ class HeadlessUITests(unittest.TestCase):
         app.resize_web(720, 450)
         self.assertEqual(app.window.get_size(), (720, 450))
 
+    def test_follow_camera_is_zoomed_and_clamped(self):
+        app = App(web=True, web_size=(960, 540))
+        app.start_game(["pan", "zheng", "che"], ["heng", "ya", "cen"], human_slot=0)
+        game = app.game
+        human = game.human
+        human.x, human.y = 320.0, 240.0
+        camera = app._camera_view(game)
+        self.assertIsNotNone(camera)
+        left, top, view_w, view_h = camera
+        self.assertLess(view_w, 640.0)
+        self.assertLess(view_h, 480.0)
+        self.assertAlmostEqual(left + view_w / 2.0, 320.0)
+        self.assertAlmostEqual(top + view_h / 2.0, 240.0)
+        human.x, human.y = 5.0, 5.0
+        left, top, _, _ = app._camera_view(game)
+        self.assertEqual((left, top), (0.0, 0.0))
+        human.x, human.y = 635.0, 475.0
+        left, top, view_w, view_h = app._camera_view(game)
+        self.assertAlmostEqual(left + view_w, 640.0)
+        self.assertAlmostEqual(top + view_h, 480.0)
+        app.draw()
+
 
 if __name__ == "__main__":
     unittest.main()
