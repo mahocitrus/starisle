@@ -6,8 +6,8 @@
 
 实现并验证可玩的 3v3 机器人对战——Gizlet OS 原生包与浏览器版——并完成两个目标的打包、发布。发布路线已由用户于 2026-12-25 确认：**GitHub 发布**，目标为仓库 `mahocitrus/xianting`。该仓库最初为私有，后来用户同意改为公开以启用 Play online。不要再次询问路线，也不要添加 `hosted`（那是本机发布路线）。
 
-- v0.1.0 已上线，仅面向 Gizlet OS；v0.2.0 新增浏览器版；v0.2.1 改为跟随镜头与右下角小地图；v0.3.0 修正下路 `lane_path` 方向；v0.4.0 把战场地形从蓝图 640×480 整体放大 3 倍到 1920×1440（`MAP_SCALE = 3.0`；单位尺寸、射程不变；英雄和小兵移速为蓝图值 ×1.2）；v0.5.0 加入 31 个原创程序合成音效、命中伤害数字／粒子／镜头震动、金币与六件装备、野点清理后的队伍短暂加速与回复；v0.6.0 加入防御塔对越塔英雄的 2.5 秒仇恨、机器人回防暴露核心、玩家在暂停选单进入装备商店手动购买（机器人仍自动出装）；v0.7.0 为全部十名英雄加入各自的常驻被动（`PASSIVES`），选英雄界面显示被动说明；v0.8.0 为每个英雄的第三技能第 3 次升级加入两个专属质变；当前 v0.9.0 为每名英雄的前两个技能各加入一项专属三级质变，与通用“极意·质变”二选一（`SIGNATURE_UPGRADES` 现覆盖全部 `(hero, skill)`，专属选项的 `id` 不在 `GENERIC_UPGRADE_IDS` 中）。`WORLD_SCALE = 1.0`，镜头 `CAMERA_ZOOM = 2.175`，视野约 441×331 设计单位，占地图宽度 23%，接近王者峡谷“视野直径约为地图边长 1/4”的比例。发布状态以 GitHub Actions 和 Gizlet Store 的实际验证为准。
-- 发布通过 `.github/workflows/store-ci.yml`。每次推送到 `main` 都会发布开发版；在 `main` 的历史提交上推送与版本一致的标签（例如 `v0.9.0`）会发布稳定版。CI 的 `package-web` 作业构建并测试网页包，`packages` 汇合两个目标的产物。Gizlet 的 reusable workflow 目前把 Store 的 `scanning` 状态当成异常；等扫描变成 `ready` 后对失败 job 执行 `gh run rerun --failed` 即可，不要因此改动或重打产物。
+- v0.1.0 已上线，仅面向 Gizlet OS；v0.2.0 新增浏览器版；v0.2.1 改为跟随镜头与右下角小地图；v0.3.0 修正下路 `lane_path` 方向；v0.4.0 把战场地形从蓝图 640×480 整体放大 3 倍到 1920×1440（`MAP_SCALE = 3.0`；单位尺寸、射程不变；英雄和小兵移速为蓝图值 ×1.2）；v0.5.0 加入 31 个原创程序合成音效、命中伤害数字／粒子／镜头震动、金币与六件装备、野点清理后的队伍短暂加速与回复；v0.6.0 加入防御塔对越塔英雄的 2.5 秒仇恨、机器人回防暴露核心、玩家在暂停选单进入装备商店手动购买（机器人仍自动出装）；v0.7.0 为全部十名英雄加入各自的常驻被动（`PASSIVES`），选英雄界面显示被动说明；v0.8.0 为每个英雄的第三技能第 3 次升级加入两个专属质变；v0.9.0 为每名英雄的前两个技能各加入一项专属三级质变，与通用“极意·质变”二选一（`SIGNATURE_UPGRADES` 现覆盖全部 `(hero, skill)`，专属选项的 `id` 不在 `GENERIC_UPGRADE_IDS` 中）；当前 v0.10.0 加入三档难度（`DIFFICULTY_LABELS`/`DIFFICULTY_SCALING`，只缩放红方英雄）、训练场（蓝方建筑在 `deal_damage()` 中免伤）与结算个人战绩。`WORLD_SCALE = 1.0`，镜头 `CAMERA_ZOOM = 2.175`，视野约 441×331 设计单位，占地图宽度 23%，接近王者峡谷“视野直径约为地图边长 1/4”的比例。发布状态以 GitHub Actions 和 Gizlet Store 的实际验证为准。
+- 发布通过 `.github/workflows/store-ci.yml`。每次推送到 `main` 都会发布开发版；在 `main` 的历史提交上推送与版本一致的标签（例如 `v0.10.0`）会发布稳定版。CI 的 `package-web` 作业构建并测试网页包，`packages` 汇合两个目标的产物。Gizlet 的 reusable workflow 目前把 Store 的 `scanning` 状态当成异常；等扫描变成 `ready` 后对失败 job 执行 `gh run rerun --failed` 即可，不要因此改动或重打产物。
 - 仓库已公开，Gizlet GitHub App 已获授权。Gizlet 当前只对公开仓库开放 **Play online**；私有仓库即使有网页包也不会得到 play_url。
 - 每次推送或发布前先在本地跑完测试、项目检查和打包检查。
 - **Play online** 只是 gizlet.io 上启动浏览器版的入口，仍是离线单机机器人对战，不是联机模式。
@@ -55,10 +55,10 @@
 ## 结构
 
 - `src/heroes.py`：十名英雄定义、基础技能数据、`PASSIVES` 常驻被动表和升级选项模板；`Game` 中按英雄 key 落地被动（余震、回摆、疾弦、镜护、猎羽、风息、焰心、远弦、合鸣、清音），`App._draw_choose()` 展示所选英雄被动。`SIGNATURE_SKILL_IDX` 仍表示每个英雄的第三技能；`SIGNATURE_UPGRADES` 现覆盖所有 30 个 `(hero_key, skill_idx)`：第三技能两项都是专属，前两技能为一项专属 + 一项通用（`GENERIC_UPGRADE_IDS` 的 `id` 判定）。`upgrade_options(hero_key, skill_idx, rank)` 在 `rank == 2` 且有映射时返回 `SIGNATURE_UPGRADES[(hero_key, idx)]`，否则返回 `UPGRADE_TIERS[rank]`；`effective_skill()` 支持选项的 `field_mults`／`set_fields`（如 鸦的三段分羽、铮的锁弦定身）。
-- `src/game.py`：纯 Python 对局模拟；不导入 pygame。
+- `src/game.py`：纯 Python 对局模拟；不导入 pygame。`Game(..., difficulty="novice"|"standard"|"veteran", practice=False)`：`DIFFICULTY_SCALING` 在开局只缩放 `red_heroes` 的 `base_max_hp/max_hp` 与 `base_attack_damage/attack_damage`（新兵 0.88 HP／0.86 伤害，精锐 1.12／1.12）；`practice=True` 时 `deal_damage()` 对 `team == 0` 的门塔／核心直接返回 0，红方建筑仍可受伤。
 - `src/bot.py`：机器人决策；`_goal_for_bot()` 会在己方核心暴露且有敌人靠近时返回 `"defend"` 目标，优先处理靠近核心的敌方英雄／小兵，其余情况按分路、野区、Boss 与推塔行动。
 - `src/draft.py`：十人全池 BP。
-- `src/app.py`：原生和网页共用的 pygame 输入、菜单、升级面板、绘制与网页帧逻辑。对局先把 1920×1440 设计坐标（`WORLD_SCALE = 1.0`）绘到世界层，再用跟随 `game.human` 的 2.175× 镜头裁切显示 441×331 设计单位到 960×720；HUD 固定在屏幕坐标，右下角小地图显示全图、单位、当前视野框并标出玩家。`_camera_view()` 负责缩放与地图边界钳制。菜单背景使用缩到画布尺寸的 `map_bg`，对局世界背景是 `world_bg`。
+- `src/app.py`：原生和网页共用的 pygame 输入、菜单、升级面板、绘制与网页帧逻辑。对局先把 1920×1440 设计坐标（`WORLD_SCALE = 1.0`）绘到世界层，再用跟随 `game.human` 的 2.175× 镜头裁切显示 441×331 设计单位到 960×720；HUD 固定在屏幕坐标，右下角小地图显示全图、单位、当前视野框并标出玩家。`_camera_view()` 负责缩放与地图边界钳制。菜单背景使用缩到画布尺寸的 `map_bg`，对局世界背景是 `world_bg`。标题画面用 `←／→` 循环 `difficulty`（`DIFFICULTY_ORDER`），`X` 在标题切换 `practice_mode`，`A` 进入 BP 并使用当前设置；`start_game(..., difficulty=None, practice=None)` 默认沿用这两项。`_draw_hud()` 在顶部显示训练场／难度标签，`_draw_result()` 在卡片下方显示玩家伤害、击败、阵亡、金币、装备数，页脚显示难度、训练场与时长。
 - `src/geometry.py`：地图坐标、两条兵线（都从己方基地指向敌方基地）、基地、门塔、野点、Boss 与可行走区域；`MAP_SCALE = 3.0`。新增地图要素时让 `is_walkable()` 与实际布局保持一致，并更新 `tests/test_rules.py` 的路线与导航测试。
 - `src/audio.py`、`assets/audio/`：静音安全的 pygame.mixer 音效管理器与 31 个原创短 WAV；`scripts/build_audio.py` 用标准库确定性重建，禁止用外部采样／版权音频。游戏内音效使用 `Game.cues` 队列，由 `App._play_game_cues()` 在每帧更新后消费；游戏逻辑本身仍不导入 pygame。
 - `src/game.py` 的 v0.5–v0.6 数值层：`GEAR`／`GEAR_ORDER`（六件装备与职业购买顺序）、`Hero.gold/items/gear_*`、`gain_gold()/auto_buy()/buy_gear()`；人类不自动购买，`App` 的暂停商店调用 `buy_gear()`，机器人调用 `auto_buy()`。`Particle`／`FloatingText` 仅作视觉状态，每帧在 `update_effects()` 中衰减、`shake` 衰减。清野点会令附近队友获得 8% 最大生命回复与 12% 移速（8 秒）。`deal_damage()` 在英雄攻击塔周敌人时写 `tower.aggro_target/aggro_until`，`_tower_target()` 优先反击，持续 `TOWER_AGGRO_SECONDS = 2.5` 秒。
@@ -91,11 +91,12 @@
 - `./scripts/dev.sh check`（Gizlet `check-project.py`，目标是 0 error、0 warning）。
 - `./scripts/dev.sh package all`，或分别构建 `package` 与 `package wasm32-unknown-emscripten`；网页包需要先有 `dist/web`。
 
-当前本地记录：`scripts/dev.py test` 通过（当前 64 个，以实际输出为准），`scripts/dev.py check` 为 0 error、0 warning，`scripts/dev.py web` 与 `scripts/dev.py test-web` 通过（standalone 与 sandboxed frame 两项），`scripts/dev.py package all` 生成 Gizlet OS 与网页两个 `.gzl`。线上状态以 GitHub Actions 与 Gizlet Store 的实际验证为准。Store 图标、封面和 1024×768 截图位于 `store/`，来源与许可证记录在 `ASSETS.md`。
+当前本地记录：`scripts/dev.py test` 通过（当前 69 个，以实际输出为准），`scripts/dev.py check` 为 0 error、0 warning，`scripts/dev.py web` 与 `scripts/dev.py test-web` 通过（standalone 与 sandboxed frame 两项），`scripts/dev.py package all` 生成 Gizlet OS 与网页两个 `.gzl`。线上状态以 GitHub Actions 与 Gizlet Store 的实际验证为准。Store 图标、封面和 1024×768 截图位于 `store/`，来源与许可证记录在 `ASSETS.md`。
 
-## 已知简化（v0.1 延续到 v0.9）
+## 已知简化（v0.1 延续到 v0.10）
 
 - 技能升级中，每个技能的第 3 级现已至少有一项英雄专属质变（第三技能两项都是专属）；前两次升级仍共用通用模板，设计稿里 180 个专属升级尚未全部实现。
 - 每处野点是一个简化的野怪群单位。
+- 新手引导目前只有标题画面的难度／模式提示与训练场，没有独立的分步教程关。
 - 没有语音、背景音乐、联机、账号、匹配和存档界面；只有程序合成的短音效，两个平台都没有存档，Play online 不是联机。
 - 美术仍以 2D 矢量色块与单字徽记为主。

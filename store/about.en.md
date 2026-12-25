@@ -20,6 +20,8 @@ Welcome to Xianting — a fifteen-minute 3v3 single-player MOBA of twin-lane res
 
 **New in v0.9.0:** every skill's third upgrade now includes at least one hero-specific transformation; the first two skills also choose between their exclusive option and the shared “Mastery” option, so all 30 skills have their own transformation.
 
+**New in v0.10.0:** the title screen adds three difficulty levels (←/→) and a Training Ground (X) where blue structures cannot be destroyed; the result screen now shows your damage, kills, deaths, gold and item count.
+
 ## How a match unfolds
 
 A pick-and-ban draft uses all ten heroes: after alternating bans and picks, choose which of Blue's three drafted heroes to control; bots play the other two.
@@ -55,7 +57,7 @@ Destroy the enemy core to win immediately. At 15:00, compare remaining core HP p
 | X | Skill 2 |
 | Y | Skill 3 |
 
-## v0.9 notes and credits
+## v0.10 notes and credits
 
 Xianting remains an offline 3v3 bot-match game: Play online launches the single-player match in your browser, not online multiplayer. There are no accounts, voice, music, or save interface; the short sound effects are synthesized by the project and the browser version has no saves either. Skill upgrades still use one shared three-tier template for every hero, rather than the planned 180 hero-specific upgrades; the art is 2D vector shapes and single-glyph emblems.
 

@@ -78,6 +78,44 @@ class HeadlessUITests(unittest.TestCase):
         self.assertIsNotNone(app.game)
         self.assertEqual(app.game.human.slot, app.choose_selected)
 
+    def test_title_difficulty_and_practice_mode_carry_into_the_match(self):
+        app = App()
+        app.scene = "title"
+        right = InputFrame((0.0, 0.0), set(), set(), ["right"], None, (0.0, 0.0))
+        left = InputFrame((0.0, 0.0), set(), set(), ["left"], None, (0.0, 0.0))
+        app.handle_input(right, 0.016)
+        self.assertEqual(app.difficulty, "veteran")
+        app.handle_input(left, 0.016)
+        self.assertEqual(app.difficulty, "standard")
+        app.handle_input(left, 0.016)
+        self.assertEqual(app.difficulty, "novice")
+        app.handle_input(frame(pressed={"X"}), 0.016)
+        self.assertTrue(app.practice_mode)
+        self.assertEqual(app.scene, "title")
+        app.handle_input(frame(pressed={"A"}), 0.016)
+        self.assertEqual(app.scene, "draft")
+        guard = 0
+        while app.scene == "draft" and guard < 60:
+            guard += 1
+            d = app.draft
+            if d.is_human_turn():
+                avail_idx = next(i for i, k in enumerate(HERO_ORDER) if k in d.available)
+                click = app._draft_card_rects()[avail_idx].center
+                app.handle_input(frame(click=click), 0.016)
+            else:
+                app.bot_timer = 0.0
+                app.handle_input(frame(), 0.016)
+        self.assertEqual(app.scene, "choose")
+        app.handle_input(frame(pressed={"A"}), 0.016)
+        self.assertEqual(app.scene, "game")
+        self.assertEqual(app.game.difficulty, "novice")
+        self.assertTrue(app.game.practice)
+        tower = app.game.towers[0]["top"]
+        before = tower.hp
+        self.assertEqual(app.game.deal_damage(tower, 100.0, 1), 0.0)
+        self.assertEqual(tower.hp, before)
+        app.draw()
+
     def test_upgrade_overlay_pauses_then_applies(self):
         app = App()
         app.start_game(["pan", "zheng", "che"], ["heng", "ya", "cen"], human_slot=0)

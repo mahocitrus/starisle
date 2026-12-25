@@ -43,8 +43,8 @@ from src.heroes import (
 )
 
 
-def new_game(blue=("pan", "zheng", "che"), red=("heng", "ya", "cen"), human_slot=0, seed=1, time=1.0):
-    g = Game(list(blue), list(red), human_slot=human_slot, seed=seed)
+def new_game(blue=("pan", "zheng", "che"), red=("heng", "ya", "cen"), human_slot=0, seed=1, time=1.0, **kwargs):
+    g = Game(list(blue), list(red), human_slot=human_slot, seed=seed, **kwargs)
     g.time = time
     return g
 
@@ -691,6 +691,44 @@ class PassiveTests(unittest.TestCase):
         self.assertEqual(mate.slow_until, -1.0)
         self.assertEqual(mate.slow_pct, 0.0)
         self.assertGreater(mate.alive_shield(g.time), 0.0)
+
+
+class DifficultyAndPracticeTests(unittest.TestCase):
+    def test_difficulty_scales_only_enemy_hero_stats(self):
+        standard = new_game()
+        novice = new_game(difficulty="novice")
+        veteran = new_game(difficulty="veteran")
+        self.assertEqual(standard.difficulty, "standard")
+        self.assertEqual(novice.difficulty, "novice")
+        self.assertAlmostEqual(novice.red_heroes[0].max_hp, standard.red_heroes[0].max_hp * 0.88)
+        self.assertAlmostEqual(veteran.red_heroes[0].max_hp, standard.red_heroes[0].max_hp * 1.12)
+        self.assertAlmostEqual(novice.red_heroes[0].attack_damage, standard.red_heroes[0].attack_damage * 0.86)
+        self.assertAlmostEqual(veteran.red_heroes[0].attack_damage, standard.red_heroes[0].attack_damage * 1.12)
+        self.assertEqual(novice.blue_heroes[0].max_hp, standard.blue_heroes[0].max_hp)
+        self.assertEqual(veteran.blue_heroes[0].attack_damage, standard.blue_heroes[0].attack_damage)
+
+    def test_unknown_difficulty_falls_back_to_standard(self):
+        self.assertEqual(new_game(difficulty="impossible").difficulty, "standard")
+
+    def test_practice_protects_blue_structures_but_red_ones_are_damageable(self):
+        practice = new_game(practice=True)
+        blue_tower = practice.towers[0]["top"]
+        blue_core = practice.cores[0]
+        before = blue_tower.hp
+        self.assertEqual(practice.deal_damage(blue_tower, 500.0, 1), 0.0)
+        self.assertEqual(blue_tower.hp, before)
+        self.assertEqual(practice.deal_damage(blue_core, 500.0, 1), 0.0)
+        red_tower = practice.towers[1]["top"]
+        red_before = red_tower.hp
+        self.assertGreater(practice.deal_damage(red_tower, 100.0, 0), 0.0)
+        self.assertLess(red_tower.hp, red_before)
+
+    def test_standard_matches_still_damage_blue_structures(self):
+        standard = new_game()
+        blue_tower = standard.towers[0]["top"]
+        before = blue_tower.hp
+        self.assertGreater(standard.deal_damage(blue_tower, 100.0, 1), 0.0)
+        self.assertLess(blue_tower.hp, before)
 
 
 if __name__ == "__main__":

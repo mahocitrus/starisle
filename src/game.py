@@ -40,6 +40,12 @@ from .geometry import (
 from .heroes import GENERIC_UPGRADE_IDS, HEROES, HERO_ORDER, effective_skill, upgrade_options
 
 MATCH_DURATION = 900.0
+DIFFICULTY_LABELS = {"novice": "新兵", "standard": "标准", "veteran": "精锐"}
+DIFFICULTY_SCALING = {
+    "novice": (0.88, 0.86),   # enemy max HP, enemy damage
+    "standard": (1.0, 1.0),
+    "veteran": (1.12, 1.12),
+}
 FIRST_WAVE = 5.0
 WAVE_INTERVAL = 20.0
 BOSS_SPAWN_TIMES = (300.0, 600.0)
@@ -379,8 +385,12 @@ class Game:
         red_keys: list[str],
         human_slot: int | None = 0,
         seed: int = 1,
+        difficulty: str = "standard",
+        practice: bool = False,
     ):
         self.rng = random.Random(seed)
+        self.difficulty = difficulty if difficulty in DIFFICULTY_SCALING else "standard"
+        self.practice = bool(practice)
         self.time = 0.0
         self.over = False
         self.winner: int | None = None
@@ -419,6 +429,14 @@ class Game:
                 self.heroes.append(hero)
         self.blue_heroes = [h for h in self.heroes if h.team == 0]
         self.red_heroes = [h for h in self.heroes if h.team == 1]
+        hp_factor, damage_factor = DIFFICULTY_SCALING[self.difficulty]
+        if hp_factor != 1.0 or damage_factor != 1.0:
+            for h in self.red_heroes:
+                h.base_max_hp *= hp_factor
+                h.max_hp = float(h.max_hp) * hp_factor
+                h.hp = h.max_hp
+                h.base_attack_damage *= damage_factor
+                h.attack_damage *= damage_factor
         self.human = self.blue_heroes[self.human_slot] if self.human_slot is not None else None
         self._create_structures()
         self.add_log("对局开始：蓝方 3 人对红方 3 人")
@@ -655,6 +673,8 @@ class Game:
         if amount <= 0 or not target.alive:
             return 0.0
         if target.kind == "core" and not self.core_open(target.team):
+            return 0.0
+        if self.practice and target.team == 0 and target.is_structure:
             return 0.0
         if isinstance(source, Hero) and source.key == "zhuo":
             amount *= 1.08

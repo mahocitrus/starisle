@@ -20,6 +20,7 @@ from .game import (
     BOSS_HP,
     BOSS_SPAWN_TIMES,
     CORE_POSITIONS,
+    DIFFICULTY_LABELS,
     GEAR,
     GEAR_BY_ID,
     MATCH_DURATION,
@@ -53,6 +54,7 @@ from .heroes import HEROES, HERO_ORDER, PASSIVES, ROLE_LABEL
 
 CANVAS_W, CANVAS_H = 960, 720
 WORLD_SCALE = 1.0
+DIFFICULTY_ORDER = ("novice", "standard", "veteran")
 # The arena is 1920 x 1440 design units (the blueprint enlarged 3x).  The
 # camera shows about 441 x 331 design units: 23% of the map width, close to
 # Honor of Kings' roughly 24% vision-diameter-to-map-width proportion.
@@ -166,6 +168,8 @@ class App:
         self.pending_click: tuple[float, float] | None = None
 
         self.scene = "title"
+        self.difficulty = "standard"
+        self.practice_mode = False
         self.draft: Draft | None = None
         self.draft_selected = 0
         self.bot_timer = 0.0
@@ -481,8 +485,24 @@ class App:
         self.pause_open = False
         self.shop_open = False
 
-    def start_game(self, blue_keys: list[str], red_keys: list[str], human_slot: int) -> None:
-        self.game = Game(blue_keys, red_keys, human_slot=human_slot, seed=random.randrange(1, 1_000_000))
+    def start_game(
+        self,
+        blue_keys: list[str],
+        red_keys: list[str],
+        human_slot: int,
+        difficulty: str | None = None,
+        practice: bool | None = None,
+    ) -> None:
+        difficulty = self.difficulty if difficulty is None else difficulty
+        if difficulty not in DIFFICULTY_LABELS:
+            difficulty = "standard"
+        practice_flag = self.practice_mode if practice is None else bool(practice)
+        self.difficulty = difficulty
+        self.practice_mode = practice_flag
+        self.game = Game(
+            blue_keys, red_keys, human_slot=human_slot,
+            seed=random.randrange(1, 1_000_000), difficulty=difficulty, practice=practice_flag,
+        )
         self.scene = "game"
         self.upgrade_options = None
         self.upgrade_selected = 0
@@ -528,6 +548,13 @@ class App:
 
     def handle_input(self, inp: InputFrame, dt: float) -> None:
         if self.scene == "title":
+            if any(direction in ("left", "right") for direction in inp.dirs):
+                step = -1 if "left" in inp.dirs else 1
+                self.difficulty = DIFFICULTY_ORDER[(DIFFICULTY_ORDER.index(self.difficulty) + step) % len(DIFFICULTY_ORDER)]
+                self.audio.play("ui_move")
+            if "X" in inp.pressed:
+                self.practice_mode = not self.practice_mode
+                self.audio.play("ui_confirm")
             if "A" in inp.pressed or (inp.click is not None and pygame.Rect(300, 444, 360, 74).collidepoint(inp.click)):
                 self.audio.play("ui_confirm")
                 self.start_draft()
@@ -872,6 +899,16 @@ class App:
         self._draw_text(s, "开始对战", 30, GOLD_LIGHT, rect.center, True, "center")
         start_hint = "按 A / Enter 开始" if self.web else "按 A / Enter 或点击开始"
         self._draw_text(s, start_hint, 18, MUTED, (CANVAS_W // 2, 536), False, "center")
+        mode_label = "训练场" if self.practice_mode else "标准对战"
+        self._draw_text(
+            s,
+            f"难度：{DIFFICULTY_LABELS[self.difficulty]}（←／→ 切换） · 模式：{mode_label}（X 切换）",
+            16,
+            GOLD_LIGHT if self.practice_mode else MUTED,
+            (CANVAS_W // 2, 560),
+            False,
+            "center",
+        )
         # Controls and rules.
         controls = [
             "十字键 / WASD  移动      A / 空格·Enter·K  确认、普攻",
@@ -883,7 +920,7 @@ class App:
         for line in controls:
             self._draw_text(s, line, 18, MUTED, (CANVAS_W // 2, y), False, "center")
             y += 25
-        self._draw_text(s, "v0.9 · 全技能专属质变、英雄被动、装备商店与结构攻防 · 队友与对手由 bot 控制", 16, "#7896A8", (CANVAS_W // 2, 700), False, "center")
+        self._draw_text(s, "v0.10 · 难度／训练场／结算统计 · 全技能专属质变 · 队友与对手由 bot 控制", 16, "#7896A8", (CANVAS_W // 2, 700), False, "center")
 
     def _hero_emblem(self, surf: pygame.Surface, cx: int, cy: int, r: int, key: str, ring=None, dim: bool = False) -> None:
         data = HEROES[key]
@@ -1365,7 +1402,11 @@ class App:
             else:
                 b = int(next_time - g.time)
                 boss_text = f"Boss {b // 60}:{b % 60:02d} 后出现"
-        self._draw_text(s, boss_text, 13, GOLD_LIGHT if g.boss and g.boss.alive else MUTED, (CANVAS_W // 2, 35), False, "center")
+        if g.practice:
+            boss_text = "训练场 · " + boss_text
+        elif g.difficulty != "standard":
+            boss_text = f"{DIFFICULTY_LABELS[g.difficulty]}难度 · " + boss_text
+        self._draw_text(s, boss_text, 13, GOLD_LIGHT if (g.boss and g.boss.alive) or g.practice else MUTED, (CANVAS_W // 2, 35), False, "center")
         # Left and right team blocks
         for team, sign in ((0, -1), (1, 1)):
             core = g.cores[team]
@@ -1574,6 +1615,18 @@ class App:
                 self._draw_text(s, f"{'上' if lane == 'top' else '下'}塔", 16, MUTED, (card.x + 18, yy), False)
                 self._draw_bar(s, pygame.Rect(card.x + 66, yy + 6, 140, 8), tw.hp_ratio() if tw.alive else 0.0, COLOR_FOR_TEAM[team])
                 self._draw_text(s, "存活" if tw.alive else "已毁", 14, TEXT if tw.alive else "#6E8798", (card.x + 218, yy), False)
+        human = g.human
+        if human is not None:
+            self._panel(s, pygame.Rect(120, 520, 720, 28), fill="#0B1923", outline=LINE_BRIGHT, radius=12, width=1)
+            self._draw_text(
+                s,
+                f"你 · 伤害 {int(human.damage_done)} · 击败 {human.kills} · 阵亡 {human.deaths} · 金币 {int(human.gold)} · 装备 {len(human.items)}/6",
+                15,
+                GOLD_LIGHT,
+                (CANVAS_W // 2, 534),
+                True,
+                "center",
+            )
         # buttons
         btn1 = pygame.Rect(286, 560, 186, 52)
         btn2 = pygame.Rect(488, 560, 186, 52)
@@ -1583,7 +1636,15 @@ class App:
         self._panel(s, btn2, fill="#142530", outline=LINE_BRIGHT, radius=14, width=2)
         self._draw_text(s, "再来一局  A", 21, GOLD_LIGHT, btn1.center, True, "center")
         self._draw_text(s, "返回标题  B", 21, TEXT, btn2.center, True, "center")
-        self._draw_text(s, f"对局时间 {g.time:04.1f}s · 本原型所有敌人和队友都是机器人", 15, MUTED, (CANVAS_W // 2, 650), False, "center")
+        self._draw_text(
+            s,
+            f"难度 {DIFFICULTY_LABELS.get(g.difficulty, '标准')}{' · 训练场' if g.practice else ''} · 对局时间 {g.time:04.1f}s · 所有队友与对手均由 bot 控制",
+            15,
+            MUTED,
+            (CANVAS_W // 2, 650),
+            False,
+            "center",
+        )
 
     # ------------------------------------------------------------ presentation
     def present(self) -> None:
