@@ -1,0 +1,4 @@
+# Local development and tests. The Gizlet package does not bundle these.
+pygame-ce==2.5.8
+# Only needed to regenerate the Store icon and cover.
+Pillow==13.0.0

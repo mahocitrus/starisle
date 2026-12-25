@@ -1,0 +1,472 @@
+"""Hero data and the prototype's shared skill-upgrade template.
+
+The design document has a fully authored upgrade tree for every hero.  This
+first playable build wires up one shared three-step, two-choice template so the
+level-up flow, cooldown/damage scaling and third-step transformation can be
+played end to end.  Replacing that template with per-hero options is the next
+content pass.
+"""
+
+from __future__ import annotations
+
+from copy import deepcopy
+
+ROLE_LABEL = {"tank": "坦克", "damage": "输出", "support": "辅助"}
+ROLE_ORDER = ("tank", "damage", "support")
+
+# Each option modifies a skill's effective fields multiplicatively.  The two
+# choices at every tier are deliberately understandable without a manual.
+UPGRADE_TIERS = (
+    (
+        {
+            "id": "power",
+            "name": "强攻",
+            "desc": "伤害／治疗／护盾 +18%，射程／范围 +8%",
+            "damage_mult": 1.18,
+            "heal_mult": 1.18,
+            "range_mult": 1.08,
+        },
+        {
+            "id": "tempo",
+            "name": "疾奏",
+            "desc": "冷却 −18%，控制与增益持续时间 +15%",
+            "cooldown_mult": 0.82,
+            "duration_mult": 1.15,
+        },
+    ),
+    (
+        {
+            "id": "wide",
+            "name": "广域",
+            "desc": "射程／范围 +18%，控制与增益持续时间 +15%",
+            "range_mult": 1.18,
+            "duration_mult": 1.15,
+        },
+        {
+            "id": "focus",
+            "name": "凝神",
+            "desc": "伤害／治疗／护盾 +18%，冷却 −12%",
+            "damage_mult": 1.18,
+            "heal_mult": 1.18,
+            "cooldown_mult": 0.88,
+        },
+    ),
+    (
+        {
+            "id": "radiance",
+            "name": "散华·质变",
+            "desc": "射程／范围 +25%，控制与增益持续时间 +25%，冷却 −8%",
+            "range_mult": 1.25,
+            "duration_mult": 1.25,
+            "cooldown_mult": 0.92,
+        },
+        {
+            "id": "mastery",
+            "name": "极意·质变",
+            "desc": "伤害／治疗／护盾 +30%，冷却 −15%",
+            "damage_mult": 1.30,
+            "heal_mult": 1.30,
+            "cooldown_mult": 0.85,
+        },
+    ),
+)
+
+# Damage/heal fields and range-like fields.  Keeping the mapping in one place
+# makes the generic upgrade template apply to every shape without special cases.
+_DAMAGE_FIELDS = ("damage", "zone_damage", "zone_trigger_damage", "self_heal")
+_HEAL_FIELDS = ("heal", "shield", "ally_heal")
+_RANGE_FIELDS = ("cast_range", "range", "radius", "distance", "width", "length")
+_DURATION_FIELDS = (
+    "slow_duration",
+    "root_duration",
+    "zone_root_duration",
+    "shield_duration",
+    "speed_buff_duration",
+    "zone_duration",
+    "zone_trigger_root",
+    "recast_window",
+)
+
+
+def _skill(
+    name: str,
+    shape: str,
+    ai: str,
+    cooldown: float,
+    **kwargs,
+) -> dict:
+    data = {"name": name, "shape": shape, "ai": ai, "cooldown": float(cooldown)}
+    data.update(kwargs)
+    return data
+
+
+HEROES: dict[str, dict] = {
+    "pan": {
+        "name": "磐",
+        "title": "鼓卫",
+        "glyph": "磐",
+        "color": "#D69B52",
+        "accent": "#FFE6B0",
+        "role": "tank",
+        "role_detail": "前排／开团",
+        "max_hp": 1900,
+        "attack_damage": 72,
+        "attack_range": 58,
+        "attack_interval": 1.20,
+        "move_speed": 84,
+        "positions": ["top", "bottom"],
+        "jungle": False,
+        "difficulty": "低",
+        "skills": [
+            _skill(
+                "震鼓", "cone", "attack", 6.0, cast_range=155, range=160,
+                angle=85, delay=0.25, damage=80, slow=0.30, slow_duration=1.5,
+            ),
+            _skill(
+                "护律", "self_buff", "defend", 10.0, cast_range=0, radius=82,
+                delay=0.2, shield=160, shield_duration=3.0,
+                zone_duration=1.6, zone_slow=0.30,
+            ),
+            _skill(
+                "破阵", "dash", "attack", 10.0, dash_mode="toward",
+                cast_range=150, distance=120, width=44, damage=66,
+                knockback_first=65, stop_on_first_hero=True, delay=0.08,
+            ),
+        ],
+    },
+    "heng": {
+        "name": "衡",
+        "title": "钟摆",
+        "glyph": "衡",
+        "color": "#58A69D",
+        "accent": "#B8F3E5",
+        "role": "tank",
+        "role_detail": "前排／位移控制",
+        "max_hp": 1750,
+        "attack_damage": 68,
+        "attack_range": 66,
+        "attack_interval": 1.15,
+        "move_speed": 86,
+        "positions": ["jungle", "top", "bottom"],
+        "jungle": True,
+        "difficulty": "中",
+        "skills": [
+            _skill(
+                "摆锤", "cone", "attack", 6.0, cast_range=150, range=150,
+                angle=100, delay=0.25, damage=80, slow=0.30, slow_duration=1.5,
+            ),
+            _skill(
+                "勾摆", "line", "attack", 9.0, cast_range=175, range=165,
+                width=26, speed=600, delay=0.12, damage=64,
+                pull_first_hero=70,
+            ),
+            _skill(
+                "缓时", "zone", "attack", 11.0, cast_range=175, radius=78,
+                delay=0.35, zone_duration=2.5, zone_slow=0.30,
+                zone_root_after=1.2, zone_root_duration=0.6,
+            ),
+        ],
+    },
+    "zheng": {
+        "name": "铮",
+        "title": "弦刃",
+        "glyph": "铮",
+        "color": "#54BCE8",
+        "accent": "#C9F2FF",
+        "role": "damage",
+        "role_detail": "战士／刺杀",
+        "max_hp": 1320,
+        "attack_damage": 64,
+        "attack_range": 60,
+        "attack_interval": 0.95,
+        "move_speed": 93,
+        "positions": ["jungle", "top", "bottom"],
+        "jungle": True,
+        "difficulty": "中",
+        "skills": [
+            _skill(
+                "振弦", "line", "attack", 5.5, cast_range=170, range=170,
+                width=20, speed=600, delay=0.10, damage=82,
+            ),
+            _skill(
+                "回弦", "boomerang", "attack", 7.0, cast_range=160, range=150,
+                width=24, speed=560, delay=0.10, damage=62,
+            ),
+            _skill(
+                "掠音", "dash", "attack", 9.0, dash_mode="toward",
+                cast_range=140, distance=100, width=42, damage=64,
+                speed_buff_pct=0.15, speed_buff_duration=1.0, delay=0.06,
+            ),
+        ],
+    },
+    "jing": {
+        "name": "镜",
+        "title": "回响",
+        "glyph": "镜",
+        "color": "#BFD9F2",
+        "accent": "#F2FBFF",
+        "role": "damage",
+        "role_detail": "游击／刺客",
+        "max_hp": 1200,
+        "attack_damage": 58,
+        "attack_range": 58,
+        "attack_interval": 0.90,
+        "move_speed": 95,
+        "positions": ["jungle", "top", "bottom"],
+        "jungle": True,
+        "difficulty": "高",
+        "skills": [
+            _skill(
+                "折光", "cone", "attack", 5.5, cast_range=145, range=140,
+                angle=95, delay=0.20, damage=74,
+            ),
+            _skill(
+                "镜界", "mirror_dash", "attack", 8.0, cast_range=150,
+                distance=95, recast_window=3.0, delay=0.0,
+            ),
+            _skill(
+                "镜花", "self_aoe", "attack", 9.0, cast_range=0, radius=72,
+                delay=0.35, damage=68, shield=70, shield_duration=2.0,
+            ),
+        ],
+    },
+    "ya": {
+        "name": "鸦",
+        "title": "剪影",
+        "glyph": "鸦",
+        "color": "#9B72D1",
+        "accent": "#E7D9FF",
+        "role": "damage",
+        "role_detail": "刺客／收割",
+        "max_hp": 1120,
+        "attack_damage": 68,
+        "attack_range": 56,
+        "attack_interval": 0.85,
+        "move_speed": 96,
+        "positions": ["jungle", "top", "bottom"],
+        "jungle": True,
+        "difficulty": "高",
+        "skills": [
+            _skill(
+                "分羽", "cone", "attack", 5.5, cast_range=135, range=135,
+                angle=88, delay=0.15, damage=54, hits=2, hit_interval=0.22,
+            ),
+            _skill(
+                "潜影", "dash", "escape", 8.0, dash_mode="away",
+                cast_range=0, distance=95, speed_buff_pct=0.20,
+                speed_buff_duration=1.2, delay=0.0,
+            ),
+            _skill(
+                "归巢", "single", "attack", 9.0, cast_range=155, damage=82,
+                dash_to_target=True, execute_bonus=0.60,
+            ),
+        ],
+    },
+    "lan": {
+        "name": "岚",
+        "title": "笛游",
+        "glyph": "岚",
+        "color": "#6CD3C5",
+        "accent": "#D7FFF6",
+        "role": "damage",
+        "role_detail": "消耗／机动",
+        "max_hp": 1080,
+        "attack_damage": 54,
+        "attack_range": 175,
+        "attack_interval": 1.00,
+        "move_speed": 92,
+        "positions": ["top", "bottom", "jungle"],
+        "jungle": True,
+        "difficulty": "中",
+        "skills": [
+            _skill(
+                "穿音", "line", "attack", 5.0, cast_range=190, range=195,
+                width=18, speed=640, delay=0.10, damage=76,
+            ),
+            _skill(
+                "踏风", "dash", "escape", 8.0, dash_mode="away",
+                cast_range=0, distance=100, speed_buff_pct=0.25,
+                speed_buff_duration=1.2, delay=0.0,
+            ),
+            _skill(
+                "风穴", "zone", "attack", 11.0, cast_range=185, radius=76,
+                delay=0.35, zone_duration=2.0, zone_slow=0.10,
+                zone_pull=28, zone_damage=8, zone_tick_interval=0.4,
+            ),
+        ],
+    },
+    "zhuo": {
+        "name": "灼",
+        "title": "火铃",
+        "glyph": "灼",
+        "color": "#F18B57",
+        "accent": "#FFE0BF",
+        "role": "damage",
+        "role_detail": "范围／控场",
+        "max_hp": 1050,
+        "attack_damage": 58,
+        "attack_range": 165,
+        "attack_interval": 1.10,
+        "move_speed": 90,
+        "positions": ["top", "bottom"],
+        "jungle": False,
+        "difficulty": "中",
+        "skills": [
+            _skill(
+                "掷铃", "zone", "attack", 7.5, cast_range=175, radius=62,
+                delay=0.50, damage=74, zone_duration=1.6,
+                zone_damage=6, zone_tick_interval=0.5,
+            ),
+            _skill(
+                "火引", "line", "attack", 6.5, cast_range=180, range=180,
+                width=22, speed=300, delay=0.10, damage=64,
+                slow=0.25, slow_duration=1.5,
+            ),
+            _skill(
+                "焰幕", "self_aoe", "defend", 10.0, cast_range=0, radius=82,
+                delay=0.35, damage=64, knockback=60,
+                speed_buff_pct=0.25, speed_buff_duration=1.5,
+            ),
+        ],
+    },
+    "cen": {
+        "name": "岑",
+        "title": "弦弓",
+        "glyph": "岑",
+        "color": "#C6B665",
+        "accent": "#FFF2C0",
+        "role": "damage",
+        "role_detail": "射手／打野",
+        "max_hp": 1000,
+        "attack_damage": 68,
+        "attack_range": 220,
+        "attack_interval": 1.25,
+        "move_speed": 89,
+        "positions": ["jungle", "top", "bottom"],
+        "jungle": True,
+        "difficulty": "中高",
+        "skills": [
+            _skill(
+                "贯弦", "line", "attack", 5.5, cast_range=235, range=240,
+                width=18, speed=760, delay=0.10, damage=88,
+            ),
+            _skill(
+                "弦阱", "zone", "attack", 8.0, cast_range=170, radius=52,
+                delay=0.80, zone_duration=4.0, zone_trigger_once=True,
+                zone_trigger_damage=46, zone_trigger_root=1.0,
+            ),
+            _skill(
+                "回弦步", "single", "attack", 8.0, cast_range=155, damage=66,
+                backstep=80,
+            ),
+        ],
+    },
+    "luo": {
+        "name": "络",
+        "title": "织谱",
+        "glyph": "络",
+        "color": "#E369B3",
+        "accent": "#FFD8EF",
+        "role": "support",
+        "role_detail": "区域控制／辅助",
+        "max_hp": 930,
+        "attack_damage": 48,
+        "attack_range": 170,
+        "attack_interval": 1.00,
+        "move_speed": 91,
+        "positions": ["top", "bottom"],
+        "jungle": False,
+        "difficulty": "中",
+        "skills": [
+            _skill(
+                "铺谱", "line_zone", "attack", 8.0, cast_range=170, length=165,
+                width=36, delay=0.25, zone_duration=3.0, zone_damage=8,
+                zone_tick_interval=0.5, zone_slow=0.25,
+            ),
+            _skill(
+                "织网", "zone", "attack", 9.0, cast_range=170, radius=60,
+                delay=0.50, root_duration=0.8,
+            ),
+            _skill(
+                "合奏", "self_buff", "defend", 11.0, cast_range=0, radius=95,
+                shield=80, shield_duration=2.0, speed_buff_pct=0.15,
+                speed_buff_duration=2.0, team_share=True,
+            ),
+        ],
+    },
+    "che": {
+        "name": "澈",
+        "title": "铃使",
+        "glyph": "澈",
+        "color": "#BDECDD",
+        "accent": "#FFFFFF",
+        "role": "support",
+        "role_detail": "续航／控制",
+        "max_hp": 880,
+        "attack_damage": 45,
+        "attack_range": 160,
+        "attack_interval": 1.00,
+        "move_speed": 92,
+        "positions": ["top", "bottom"],
+        "jungle": False,
+        "difficulty": "低",
+        "skills": [
+            _skill(
+                "清铃", "self_aoe", "attack", 6.0, cast_range=0, radius=78,
+                delay=0.30, damage=56, self_heal=45,
+            ),
+            _skill(
+                "续音", "self_buff", "defend", 10.0, cast_range=0, radius=90,
+                heal=70, shield=60, shield_duration=2.0, team_share=True,
+            ),
+            _skill(
+                "静场", "zone", "attack", 12.0, cast_range=170, radius=68,
+                delay=0.35, zone_duration=2.0, zone_silence=True,
+                zone_slow=0.25,
+            ),
+        ],
+    },
+}
+
+HERO_ORDER = list(HEROES)
+
+DEFAULT_SKILL_KEYS = tuple(_DAMAGE_FIELDS) + tuple(_HEAL_FIELDS) + tuple(_RANGE_FIELDS) + tuple(_DURATION_FIELDS)
+
+
+def upgrade_options(rank: int) -> tuple[dict, dict]:
+    """Return the two options for a skill's next upgrade (rank 0..2)."""
+    return UPGRADE_TIERS[rank]
+
+
+def effective_skill(hero_key: str, skill_idx: int, ranks: list[int], choices: list[list[int]]) -> dict:
+    """Apply a hero's installed ranks and option choices to a base skill."""
+    data = deepcopy(HEROES[hero_key]["skills"][skill_idx])
+    rank = ranks[skill_idx]
+    picked = choices[skill_idx]
+    for step in range(rank):
+        opt = UPGRADE_TIERS[step][picked[step]]
+        dmg = opt.get("damage_mult", 1.0)
+        heal = opt.get("heal_mult", 1.0)
+        rng = opt.get("range_mult", 1.0)
+        dur = opt.get("duration_mult", 1.0)
+        cd = opt.get("cooldown_mult", 1.0)
+        for field in _DAMAGE_FIELDS:
+            if field in data:
+                data[field] = data[field] * dmg
+        for field in _HEAL_FIELDS:
+            if field in data:
+                data[field] = data[field] * heal
+        for field in _RANGE_FIELDS:
+            if field in data:
+                data[field] = data[field] * rng
+        for field in _DURATION_FIELDS:
+            if field in data:
+                data[field] = data[field] * dur
+        data["cooldown"] = data["cooldown"] * cd
+    data["rank"] = rank
+    return data
+
+
+def skill_option_text(hero_key: str, skill_idx: int, rank: int, option_idx: int) -> str:
+    """A short UI sentence for the shared option template."""
+    return UPGRADE_TIERS[rank][option_idx]["desc"]

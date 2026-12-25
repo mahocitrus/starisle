@@ -1,0 +1,369 @@
+from __future__ import annotations
+
+import math
+import unittest
+
+from src.bot import _bot_wants_skill
+from src.draft import DRAFT_ORDER, Draft
+from src.game import (
+    BOSS_HP,
+    BOSS_SPAWN_TIMES,
+    CAMP_RESPAWN,
+    MATCH_DURATION,
+    MAX_LEVEL,
+    XP_NEXT,
+    Game,
+    Unit,
+    assign_roles,
+)
+from src.geometry import BOSS_POSITION, CAMP_POSITIONS, TOP_LANE, quantize8, is_walkable
+from src.heroes import HERO_ORDER, HEROES, UPGRADE_TIERS, effective_skill
+
+
+def new_game(blue=("pan", "zheng", "che"), red=("heng", "ya", "cen"), human_slot=0, seed=1, time=1.0):
+    g = Game(list(blue), list(red), human_slot=human_slot, seed=seed)
+    g.time = time
+    return g
+
+
+class DraftTests(unittest.TestCase):
+    def test_sequence_consumes_full_pool(self):
+        d = Draft(seed=123)
+        seq = []
+        while not d.done:
+            if d.is_human_turn():
+                seq.append((0, DRAFT_ORDER[d.step][1]))
+                d.apply(d.available[0])
+            else:
+                team, kind = DRAFT_ORDER[d.step]
+                seq.append((team, kind))
+                d.bot_step()
+        self.assertEqual(tuple(seq), DRAFT_ORDER)
+        self.assertEqual(len(d.actions), 10)
+        self.assertEqual(len(d.blue_bans), 2)
+        self.assertEqual(len(d.red_bans), 2)
+        self.assertEqual(len(d.blue_picks), 3)
+        self.assertEqual(len(d.red_picks), 3)
+        self.assertEqual(len(d.available), 0)
+        used = d.blue_bans + d.red_bans + d.blue_picks + d.red_picks
+        self.assertEqual(sorted(used), sorted(HERO_ORDER))
+        self.assertEqual([a.team for a in d.actions if a.kind == "pick"], [1, 0, 1, 0, 1, 0])
+
+    def test_cannot_reuse_banned_or_picked_hero(self):
+        d = Draft(seed=1)
+        d.apply("pan")
+        with self.assertRaises(ValueError):
+            d.apply("pan")
+
+    def test_roles_can_fill_all_three_slots(self):
+        roles = assign_roles(["pan", "zheng", "che"], human_slot=1)
+        self.assertEqual(sorted(roles), ["bottom", "jungle", "top"])
+        self.assertEqual(roles[1], "jungle")
+        roles2 = assign_roles(["ying" if False else "pan", "luo", "che"], human_slot=None)
+        self.assertEqual(sorted(roles2), ["bottom", "jungle", "top"])
+
+
+class HeroDataTests(unittest.TestCase):
+    def test_canonical_base_max_hp_values(self):
+        expected = {
+            "pan": 1900, "heng": 1750, "zheng": 1320, "jing": 1200, "ya": 1120,
+            "lan": 1080, "zhuo": 1050, "cen": 1000, "luo": 930, "che": 880,
+        }
+        self.assertEqual(set(HEROES), set(expected))
+        for key, hp in expected.items():
+            self.assertEqual(HEROES[key]["max_hp"], hp)
+            self.assertEqual(len(HEROES[key]["skills"]), 3)
+
+    def test_upgrade_template_has_three_steps_of_two_options(self):
+        self.assertEqual(len(UPGRADE_TIERS), 3)
+        for tier in UPGRADE_TIERS:
+            self.assertEqual(len(tier), 2)
+            self.assertTrue(all("desc" in o and "name" in o for o in tier))
+
+    def test_upgrade_changes_numbers_but_not_max_hp(self):
+        base = effective_skill("pan", 0, [0, 0, 0], [[], [], []])
+        better = effective_skill("pan", 0, [1, 0, 0], [[0], [], []])
+        self.assertGreater(better["damage"], base["damage"])
+        self.assertGreater(better["range"], base["range"])
+        self.assertEqual(HEROES["pan"]["max_hp"], 1900)
+        base2 = effective_skill("lan", 1, [0, 0, 0], [[], [], []])
+        quick = effective_skill("lan", 1, [0, 1, 0], [[], [1], []])
+        self.assertLess(quick["cooldown"], base2["cooldown"])
+        self.assertEqual(quick["distance"], base2["distance"])
+        wide = effective_skill("lan", 1, [0, 1, 0], [[], [0], []])
+        self.assertGreater(wide["distance"], base2["distance"])
+
+    def test_six_junglers_marked(self):
+        junglers = {k for k, h in HEROES.items() if h["jungle"]}
+        self.assertEqual(junglers, {"heng", "zheng", "jing", "ya", "lan", "cen"})
+
+
+class GeometryTests(unittest.TestCase):
+    def test_key_positions_are_walkable(self):
+        for p in [(58, 240), (95, 205), (95, 275), (545, 205), (545, 275), (320, 240), (232, 205), (408, 275)]:
+            self.assertTrue(is_walkable(*p), p)
+        for lane in (TOP_LANE,):
+            for p in lane:
+                self.assertTrue(is_walkable(*p), p)
+
+    def test_eight_direction_quantization(self):
+        self.assertAlmostEqual(quantize8(1, 0)[0], 1.0)
+        x, y = quantize8(1, 0.1)
+        self.assertAlmostEqual(x, 1.0)
+        self.assertAlmostEqual(y, 0.0)
+        x, y = quantize8(0.6, 0.9)
+        self.assertAlmostEqual(abs(x), abs(y))
+        self.assertEqual(quantize8(0, 0), (0.0, 0.0))
+
+    def test_navigation_connects_bases(self):
+        g = new_game(human_slot=None)
+        path = g.nav.find_path((56, 240), (584, 240))
+        self.assertGreater(len(path), 4)
+        self.assertLess(math.dist(path[-1], (584, 240)), 20)
+
+
+class TargetingTests(unittest.TestCase):
+    def _isolated(self):
+        g = new_game(human_slot=None)
+        h = g.blue_heroes[0]
+        h.x, h.y = 320.0, 240.0
+        # Park real red heroes outside every range we query here.
+        for r in g.red_heroes:
+            r.x, r.y = 10.0, 10.0
+        return g, h
+
+    def test_heroes_first_then_highest_max_hp(self):
+        g, h = self._isolated()
+        r = g.red_heroes
+        r[0].x, r[0].y = 340.0, 240.0  # 衡, 1750
+        r[1].x, r[1].y = 352.0, 240.0  # 鸦, 1120
+        r[2].x, r[2].y = 365.0, 240.0  # 岑, 1000
+        boss = Unit(-1, "boss", "测试野怪", 330.0, 240.0, 99999.0, radius=20.0)
+        g.units.append(boss)
+        # Even with a 99999-HP non-hero in range, an enemy hero is preferred.
+        self.assertIs(g.hero_target(h, 80.0), r[0])
+        for u in r:
+            u.x, u.y = 10.0, 10.0
+        # With no hero in range, the highest max HP non-hero wins.
+        self.assertIs(g.hero_target(h, 80.0), boss)
+
+    def test_nearest_tie_break_for_same_max_hp(self):
+        g, h = self._isolated()
+        near = Unit(1, "minion", "近", 320.0 + 45.0, 240.0, 300.0, radius=4.0)
+        far = Unit(1, "minion", "远", 320.0 + 65.0, 240.0, 300.0, radius=4.0)
+        g.units.extend([near, far])
+        self.assertIs(g.hero_target(h, 100.0), near)
+
+    def test_lower_hp_ratio_tie_break(self):
+        g, h = self._isolated()
+        left = Unit(1, "minion", "左", 320.0 - 50.0, 240.0, 300.0, radius=4.0)
+        right = Unit(1, "minion", "右", 320.0 + 50.0, 240.0, 300.0, radius=4.0)
+        left.hp = 150.0
+        right.hp = 250.0
+        g.units.extend([left, right])
+        self.assertIs(g.hero_target(h, 100.0), left)
+
+    def test_hero_target_ignores_protected_core(self):
+        g, h = self._isolated()
+        h.x, h.y = 500.0, 240.0
+        for t in g.towers[1].values():
+            t.x, t.y = 10.0, 10.0
+        self.assertFalse(g.core_open(1))
+        self.assertIsNone(g.hero_target(h, 120.0))
+        g.towers[1]["top"].alive = False
+        self.assertIsNone(g.hero_target(h, 120.0))
+        g.towers[1]["bottom"].alive = False
+        self.assertTrue(g.core_open(1))
+        self.assertIs(g.hero_target(h, 120.0), g.cores[1])
+
+
+class StructureAndRuleTests(unittest.TestCase):
+    def test_core_needs_both_towers_down(self):
+        g = new_game(human_slot=None)
+        core = g.cores[1]
+        hero = g.blue_heroes[0]
+        start = core.hp
+        g.deal_damage(core, 500.0, 0, hero)
+        self.assertEqual(core.hp, start)
+        g.deal_damage(g.towers[1]["top"], 5000.0, 0, hero)
+        self.assertEqual(core.hp, start)
+        self.assertFalse(g.core_open(1))
+        g.deal_damage(g.towers[1]["bottom"], 5000.0, 0, hero)
+        self.assertTrue(g.core_open(1))
+        g.deal_damage(core, 500.0, 0, hero)
+        self.assertEqual(core.hp, start - 500.0)
+
+    def test_timeout_uses_core_then_tower_durability(self):
+        g = new_game(human_slot=None)
+        g.cores[0].hp = g.cores[0].max_hp * 0.6
+        g.cores[1].hp = g.cores[1].max_hp * 0.4
+        g.settle_timeout()
+        self.assertEqual((g.over, g.winner, g.reason), (True, 0, "timeout"))
+        g2 = new_game(human_slot=None)
+        g2.towers[0]["top"].hp = 0.9 * g2.towers[0]["top"].max_hp
+        g2.towers[1]["top"].hp = 0.1 * g2.towers[1]["top"].max_hp
+        # Equal core durability; the team with more total tower durability wins.
+        g2.settle_timeout()
+        self.assertEqual((g2.winner, g2.reason), (0, "timeout"))
+        g3 = new_game(human_slot=None)
+        g3.settle_timeout()
+        self.assertEqual((g3.over, g3.winner, g3.reason), (True, None, "draw"))
+
+    def test_match_hard_cap(self):
+        g = new_game(human_slot=None, time=MATCH_DURATION - 0.01)
+        g.next_wave = MATCH_DURATION + 1
+        g.next_boss_idx = 2
+        g.update(0.05)
+        self.assertTrue(g.over)
+        self.assertEqual(g.reason, "draw")
+
+    def test_hero_levels_points_and_upgrade_application(self):
+        g = new_game(human_slot=0)
+        h = g.human
+        self.assertEqual(h.level, 1)
+        g.gain_xp(h, XP_NEXT[0])
+        self.assertEqual(h.level, 2)
+        self.assertEqual(h.upgrade_points, 1)
+        old_max = h.max_hp
+        self.assertEqual(h.max_hp, round(1900 * 1.07))
+        self.assertAlmostEqual(h.hp, h.max_hp)
+        opts = g.available_upgrades(h)
+        self.assertEqual(len(opts), 6)
+        self.assertTrue(g.apply_upgrade(h, 0, 0))
+        self.assertEqual(h.skill_ranks, [1, 0, 0])
+        self.assertEqual(h.upgrade_points, 0)
+        self.assertFalse(g.apply_upgrade(h, 0, 0))
+        self.assertEqual(h.max_hp, old_max)
+        self.assertEqual(h.skill(0)["rank"], 1)
+
+    def test_bots_spend_points_and_human_does_not(self):
+        gb = new_game(human_slot=None)
+        bot = gb.blue_heroes[0]
+        gb.gain_xp(bot, XP_NEXT[0])
+        self.assertEqual(bot.level, 2)
+        self.assertEqual(bot.upgrade_points, 0)
+        self.assertEqual(sum(bot.skill_ranks), 1)
+        gh = new_game(human_slot=0)
+        gh.gain_xp(gh.human, XP_NEXT[0])
+        self.assertEqual(gh.human.upgrade_points, 1)
+        self.assertEqual(sum(gh.human.skill_ranks), 0)
+
+    def test_reaching_level_six(self):
+        g = new_game(human_slot=None)
+        bot = g.blue_heroes[0]
+        g.gain_xp(bot, sum(XP_NEXT) + 99999.0)
+        self.assertEqual(bot.level, MAX_LEVEL)
+        self.assertEqual(bot.xp, 0.0)
+        self.assertEqual(sum(bot.skill_ranks), 5)
+
+    def test_boss_schedule_replacement_and_points(self):
+        g = new_game(human_slot=0, time=BOSS_SPAWN_TIMES[0])
+        g._maybe_spawn_boss()
+        b1 = g.boss
+        self.assertIsNotNone(b1)
+        self.assertEqual(b1.max_hp, BOSS_HP[0])
+        self.assertEqual(b1.kind, "boss")
+        h = g.human
+        before = h.upgrade_points
+        blue_rank_before = sum(sum(x.skill_ranks) for x in g.blue_heroes[1:])
+        g.deal_damage(b1, b1.hp + 100.0, 0, h)
+        self.assertFalse(b1.alive)
+        self.assertEqual(h.upgrade_points, before + 1)
+        # The two automated teammates received a point and immediately spent it.
+        blue_rank_after = sum(sum(x.skill_ranks) for x in g.blue_heroes[1:])
+        self.assertEqual(blue_rank_after, blue_rank_before + 2)
+
+        g2 = new_game(human_slot=None, time=BOSS_SPAWN_TIMES[0])
+        g2._maybe_spawn_boss()
+        first = g2.boss
+        first.hp = 50.0
+        g2.time = BOSS_SPAWN_TIMES[1]
+        g2._maybe_spawn_boss()
+        self.assertFalse(first.alive)
+        self.assertIsNot(g2.boss, first)
+        self.assertEqual(g2.boss.hp, BOSS_HP[1])
+        self.assertEqual(sum(1 for u in g2.units if u.kind == "boss" and u.alive), 1)
+
+    def test_camp_respawn_timer(self):
+        g = new_game(human_slot=None, time=21.0)
+        g._maybe_spawn_camps()
+        self.assertEqual(len([u for u in g.units if u.kind == "camp" and u.alive]), 2)
+        camp = next(u for u in g.units if u.kind == "camp" and u.alive)
+        g.deal_damage(camp, camp.hp + 10.0, 0, g.blue_heroes[0])
+        self.assertFalse(camp.alive)
+        self.assertAlmostEqual(g.camp_slots[camp.camp_slot]["respawn_at"], g.time + CAMP_RESPAWN)
+        g.time = g.camp_slots[camp.camp_slot]["respawn_at"] + 0.1
+        g._maybe_spawn_camps()
+        self.assertTrue(g.camp_slots[camp.camp_slot]["unit"].alive)
+
+
+class SkillSmokeTests(unittest.TestCase):
+    def test_all_thirty_base_skills_cast(self):
+        for key in HERO_ORDER:
+            others = [k for k in HERO_ORDER if k != key]
+            blue = [key] + others[:2]
+            red = others[2:5]
+            g = new_game(blue=blue, red=red, human_slot=None, seed=2, time=1.0)
+            hero = g.blue_heroes[0]
+            hero.x, hero.y = 320.0, 240.0
+            for i, r in enumerate(g.red_heroes):
+                r.x, r.y = 342.0 + i * 13.0, 240.0
+                r.max_hp = 5000.0
+                r.hp = 5000.0
+            for idx in range(3):
+                hero.skill_cd = [0.0, 0.0, 0.0]
+                ok = g.cast_skill(hero, idx)
+                self.assertTrue(ok, f"{key} skill {idx} did not cast")
+                for _ in range(4):
+                    g.update(0.05)
+        # No exception = pass.
+
+    def test_bot_wants_skill_is_safe_for_every_hero(self):
+        for key in HERO_ORDER:
+            others = [k for k in HERO_ORDER if k != key]
+            g = new_game(blue=[key] + others[:2], red=others[2:5], human_slot=None, seed=3, time=1.0)
+            hero = g.blue_heroes[0]
+            for idx in range(3):
+                _bot_wants_skill(g, hero, idx)
+
+
+class PlayerInputTests(unittest.TestCase):
+    def test_human_move_basic_and_skill_input_path(self):
+        g = new_game(human_slot=0)
+        h = g.human
+        h.x, h.y = 320.0, 240.0
+        target = g.red_heroes[0]
+        target.x, target.y = 345.0, 240.0
+        target.max_hp = 5000.0
+        target.hp = 5000.0
+        for other in g.red_heroes[1:]:
+            other.x, other.y = 10.0, 10.0
+        x0, y0 = h.x, h.y
+        g.update(0.05, {"move": (1.0, 0.2), "basic": True, "skills": [0]})
+        self.assertGreater(h.x, x0)
+        self.assertEqual(h.y, y0)  # small vertical component snaps to pure right
+        self.assertGreater(h.attack_cd, 0.0)
+        self.assertGreater(h.skill_cd[0], 0.0)
+        for _ in range(8):
+            g.update(0.05, {"move": (0.0, 0.0), "basic": False, "skills": []})
+        self.assertLess(target.hp, 5000.0)
+
+
+class FullMatchTests(unittest.TestCase):
+    def test_full_bot_match_finishes_with_valid_reason(self):
+        g = Game(["pan", "zheng", "che"], ["heng", "ya", "cen"], human_slot=None, seed=1)
+        while not g.over and g.time < MATCH_DURATION:
+            g.update(0.05)
+        self.assertTrue(g.over)
+        self.assertLessEqual(g.time, MATCH_DURATION + 0.01)
+        self.assertIn(g.reason, ("core", "timeout", "draw"))
+        if g.reason == "core":
+            self.assertIn(g.winner, (0, 1))
+        self.assertGreater(g.wave_number, 10)
+        self.assertGreater(max(h.level for h in g.heroes), 1)
+        self.assertGreater(g.next_boss_idx, 0)
+        self.assertTrue(any(not t.alive for t in g.towers[0].values()) or any(not t.alive for t in g.towers[1].values()))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -36,7 +36,7 @@ def main(argv: list[str]) -> int:
     if cmd == "check":
         checker = ROOT / "scripts" / "vendor" / "check-project.py"
         if not checker.exists():
-            print("check-project.py is missing. Run: python scripts/dev.py fetch-gizlet-tools", file=sys.stderr)
+            print("The vendored checker is missing: scripts/vendor/check-project.py", file=sys.stderr)
             return 2
         return _run([py, str(checker), str(ROOT)])
     return 2
@@ -44,4 +44,3 @@ def main(argv: list[str]) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main(sys.argv))
-

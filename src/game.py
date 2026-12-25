@@ -1,0 +1,1415 @@
+"""Pure-Python match simulation for the Xianting prototype.
+
+The module deliberately does not import pygame.  The UI polls and renders this
+state, while tests can advance complete bot-vs-bot matches without a display.
+"""
+
+from __future__ import annotations
+
+import math
+import random
+from copy import deepcopy
+from dataclasses import dataclass, field
+
+from .geometry import (
+    BASE_CENTERS,
+    BOSS_POSITION,
+    CAMP_POSITIONS,
+    CORE_POSITIONS,
+    LANE_HALF_WIDTH,
+    SPAWN_POSITIONS,
+    TOWER_POSITIONS,
+    WORLD_H,
+    WORLD_W,
+    NavGrid,
+    clamp,
+    collided_move,
+    dist,
+    is_walkable,
+    lane_path,
+    nearest_progress_on_path,
+    nearest_walkable,
+    normalize,
+    path_length,
+    point_at,
+    quantize8,
+    seg_distance,
+)
+from .heroes import HEROES, HERO_ORDER, effective_skill, upgrade_options
+
+MATCH_DURATION = 900.0
+FIRST_WAVE = 5.0
+WAVE_INTERVAL = 20.0
+BOSS_SPAWN_TIMES = (300.0, 600.0)
+CAMP_INITIAL_SPAWN = 20.0
+CAMP_RESPAWN = 45.0
+MINION_XP = 14.0
+XP_NEXT = (180.0, 270.0, 310.0, 290.0, 350.0)  # level 1->2 ... 5->6
+MAX_LEVEL = 6
+TOWER_HP = 1900.0
+TOWER_DAMAGE = 48.0
+TOWER_RANGE = 94.0
+TOWER_INTERVAL = 0.95
+CORE_HP = 3600.0
+CAMP_HP = 360.0
+CAMP_DAMAGE = 24.0
+CAMP_RANGE = 38.0
+CAMP_INTERVAL = 1.0
+BOSS_HP = (2700.0, 3900.0)
+BOSS_DAMAGE = (52.0, 70.0)
+BOSS_RANGE = 88.0
+BOSS_INTERVAL = 1.15
+MINION_HP = 230.0
+MINION_DAMAGE = 14.0
+MINION_RANGE = 36.0
+MINION_INTERVAL = 1.0
+MINION_SPEED = 54.0
+HERO_MAX_HP_GROWTH = 0.07
+HERO_AD_GROWTH = 0.05
+HUMAN_COLOR = (255, 255, 255)
+
+_NAV: NavGrid | None = None
+
+
+def get_nav() -> NavGrid:
+    global _NAV
+    if _NAV is None:
+        _NAV = NavGrid(8.0)
+    return _NAV
+
+
+def assign_roles(hero_keys: list[str], human_slot: int | None = None) -> list[str]:
+    """Choose top / bottom / jungle for three heroes, without hard locking."""
+    roles = ["top", "bottom", "jungle"]
+    result: list[str | None] = [None] * len(hero_keys)
+    if human_slot is not None and 0 <= human_slot < len(hero_keys):
+        prefs = [r for r in HEROES[hero_keys[human_slot]]["positions"] if r in roles]
+        result[human_slot] = prefs[0] if prefs else "top"
+    for role in ("jungle", "top", "bottom"):
+        if role in result:
+            continue
+        for i, key in enumerate(hero_keys):
+            if result[i] is None and role in HEROES[key]["positions"]:
+                result[i] = role
+                break
+    missing = [r for r in roles if r not in result]
+    for i in range(len(hero_keys)):
+        if result[i] is None:
+            result[i] = missing.pop(0) if missing else "top"
+    return [r or "top" for r in result]
+
+
+def start_positions(team: int, role: str) -> tuple[float, float]:
+    if team == 0:
+        return {"top": (95.0, 205.0), "bottom": (95.0, 275.0), "jungle": (78.0, 226.0)}[role]
+    return {"top": (545.0, 205.0), "bottom": (545.0, 275.0), "jungle": (562.0, 254.0)}[role]
+
+
+class Unit:
+    """Any targetable unit: hero, minion, tower, core, camp or boss."""
+
+    _next_id = 1
+
+    def __init__(
+        self,
+        team: int,
+        kind: str,
+        name: str,
+        x: float,
+        y: float,
+        max_hp: float,
+        radius: float = 10.0,
+        attack_damage: float = 0.0,
+        attack_range: float = 0.0,
+        attack_interval: float = 1.0,
+        move_speed: float = 0.0,
+    ):
+        self.id = Unit._next_id
+        Unit._next_id += 1
+        self.team = team
+        self.kind = kind
+        self.name = name
+        self.x = float(x)
+        self.y = float(y)
+        self.radius = float(radius)
+        self.max_hp = float(max_hp)
+        self.hp = float(max_hp)
+        self.alive = True
+        self.attack_damage = float(attack_damage)
+        self.attack_range = float(attack_range)
+        self.attack_interval = float(attack_interval)
+        self.attack_cd = 0.0
+        self.move_speed = float(move_speed)
+        self.shield = 0.0
+        self.shield_until = -1.0
+        self.slow_until = -1.0
+        self.slow_pct = 0.0
+        self.root_until = -1.0
+        self.silence_until = -1.0
+        self.speed_buff_until = -1.0
+        self.speed_buff_pct = 0.0
+        self.last_combat_time = -100.0
+        self.home_x = self.x
+        self.home_y = self.y
+
+    @property
+    def is_structure(self) -> bool:
+        return self.kind in ("tower", "core")
+
+    def hp_ratio(self) -> float:
+        return max(0.0, self.hp) / max(1.0, self.max_hp)
+
+    def alive_shield(self, time: float) -> float:
+        return self.shield if self.shield > 0 and self.shield_until > time else 0.0
+
+
+class Hero(Unit):
+    def __init__(
+        self,
+        key: str,
+        team: int,
+        slot: int,
+        lane_role: str,
+        is_human: bool = False,
+    ):
+        data = HEROES[key]
+        x, y = start_positions(team, lane_role)
+        super().__init__(
+            team,
+            "hero",
+            data["name"],
+            x,
+            y,
+            float(data["max_hp"]),
+            radius=9.0,
+            attack_damage=float(data["attack_damage"]),
+            attack_range=float(data["attack_range"]),
+            attack_interval=float(data["attack_interval"]),
+            move_speed=float(data["move_speed"]),
+        )
+        self.key = key
+        self.title = data["title"]
+        self.glyph = data["glyph"]
+        self.color = data["color"]
+        self.accent = data["accent"]
+        self.role = data["role"]
+        self.role_detail = data["role_detail"]
+        self.human = is_human
+        self.slot = slot
+        self.lane_role = lane_role
+        self.level = 1
+        self.xp = 0.0
+        self.base_max_hp = float(data["max_hp"])
+        self.base_attack_damage = float(data["attack_damage"])
+        self.skill_ranks = [0, 0, 0]
+        self.skill_choices: list[list[int]] = [[], [], []]
+        self.skill_cd = [0.0, 0.0, 0.0]
+        self.upgrade_points = 0
+        self.kills = 0
+        self.deaths = 0
+        self.damage_done = 0.0
+        self.respawn_at = 0.0
+        self.mirror_pos: tuple[float, float] | None = None
+        self.mirror_until = 0.0
+        self.auto_counter = 0
+        # bot navigation scratch
+        self.ai_path: list[tuple[float, float]] = []
+        self.ai_goal: tuple[float, float] | None = None
+        self.ai_path_time = -100.0
+        self.ai_goal_mode = ""
+        self.ai_stuck_time = 0.0
+
+    def skills(self) -> list[dict]:
+        return [
+            effective_skill(self.key, i, self.skill_ranks, self.skill_choices)
+            for i in range(3)
+        ]
+
+    def skill(self, index: int) -> dict:
+        return effective_skill(self.key, index, self.skill_ranks, self.skill_choices)
+
+    def xp_next(self) -> float:
+        if self.level >= MAX_LEVEL:
+            return 0.0
+        return XP_NEXT[self.level - 1]
+
+
+@dataclass
+class LogEntry:
+    time: float
+    text: str
+
+
+@dataclass
+class Projectile:
+    x: float
+    y: float
+    dx: float
+    dy: float
+    speed: float
+    remaining: float
+    width: float
+    data: dict
+    owner: Hero | None
+    team: int
+    delay: float = 0.0
+    hit_ids: set[int] = field(default_factory=set)
+    pulled_first: bool = False
+    boomerang: bool = False
+    origin: tuple[float, float] = (0.0, 0.0)
+    travelled: float = 0.0
+    max_range: float = 0.0
+    returning: bool = False
+    dead: bool = False
+
+
+@dataclass
+class PendingEffect:
+    kind: str
+    caster: Hero
+    team: int
+    dx: float
+    dy: float
+    data: dict
+    delay: float
+
+
+@dataclass
+class Zone:
+    shape: str
+    x: float
+    y: float
+    radius: float
+    team: int
+    owner: Hero | None
+    data: dict
+    delay: float
+    duration: float
+    dx: float = 0.0
+    dy: float = 0.0
+    length: float = 0.0
+    width: float = 0.0
+    age: float = 0.0
+    active_age: float = 0.0
+    active: bool = False
+    dead: bool = False
+    tick_timer: float = 0.0
+    root_done: bool = False
+    triggered: bool = False
+
+
+@dataclass
+class BeamFX:
+    x1: float
+    y1: float
+    x2: float
+    y2: float
+    color: tuple[int, int, int]
+    ttl: float
+
+
+@dataclass
+class RingFX:
+    x: float
+    y: float
+    radius: float
+    color: tuple[int, int, int]
+    ttl: float
+    max_ttl: float
+    text: str = ""
+
+
+class Game:
+    def __init__(
+        self,
+        blue_keys: list[str],
+        red_keys: list[str],
+        human_slot: int | None = 0,
+        seed: int = 1,
+    ):
+        self.rng = random.Random(seed)
+        self.time = 0.0
+        self.over = False
+        self.winner: int | None = None
+        self.reason = ""
+        self.log: list[LogEntry] = []
+        self.beams: list[BeamFX] = []
+        self.fx: list[RingFX] = []
+        self.pending: list[PendingEffect] = []
+        self.projectiles: list[Projectile] = []
+        self.zones: list[Zone] = []
+        self.units: list[Unit] = []
+        self.heroes: list[Hero] = []
+        self.nav = get_nav()
+        self.next_wave = FIRST_WAVE
+        self.wave_number = 0
+        self.next_boss_idx = 0
+        self.boss: Unit | None = None
+        self.camp_slots: list[dict] = [
+            {"unit": None, "respawn_at": CAMP_INITIAL_SPAWN, "pos": CAMP_POSITIONS[0]},
+            {"unit": None, "respawn_at": CAMP_INITIAL_SPAWN, "pos": CAMP_POSITIONS[1]},
+        ]
+        self.towers: dict[int, dict[str, Unit]] = {0: {}, 1: {}}
+        self.cores: dict[int, Unit] = {}
+        self.blue_keys = list(blue_keys)
+        self.red_keys = list(red_keys)
+        self.human_slot = human_slot if human_slot is not None and 0 <= human_slot < len(blue_keys) else None
+        blue_roles = assign_roles(blue_keys, self.human_slot)
+        red_roles = assign_roles(red_keys, None)
+        for team, keys, roles in ((0, blue_keys, blue_roles), (1, red_keys, red_roles)):
+            for slot, (key, role) in enumerate(zip(keys, roles)):
+                hero = Hero(key, team, slot, role, is_human=(team == 0 and slot == self.human_slot))
+                self.heroes.append(hero)
+        self.blue_heroes = [h for h in self.heroes if h.team == 0]
+        self.red_heroes = [h for h in self.heroes if h.team == 1]
+        self.human = self.blue_heroes[self.human_slot] if self.human_slot is not None else None
+        self._create_structures()
+        self.add_log("对局开始：蓝方 3 人对红方 3 人")
+        self.add_log("5:00 与 10:00 中央 Boss 出现，击杀后全队各 +1 升级点")
+
+    # ------------------------------------------------------------------ setup
+    def _create_structures(self) -> None:
+        for team in (0, 1):
+            for lane in ("top", "bottom"):
+                tx, ty = TOWER_POSITIONS[team][lane]
+                tower = Unit(
+                    team, "tower", f"{'蓝' if team == 0 else '红'}方门塔",
+                    tx, ty, TOWER_HP, radius=15.0, attack_damage=TOWER_DAMAGE,
+                    attack_range=TOWER_RANGE, attack_interval=TOWER_INTERVAL,
+                )
+                tower.lane = lane
+                self.units.append(tower)
+                self.towers[team][lane] = tower
+            cx, cy = CORE_POSITIONS[team]
+            core = Unit(team, "core", f"{'蓝' if team == 0 else '红'}方核心", cx, cy, CORE_HP, radius=23.0)
+            self.cores[team] = core
+            self.units.append(core)
+
+    # --------------------------------------------------------------- utilities
+    def add_log(self, text: str) -> None:
+        self.log.append(LogEntry(self.time, text))
+        if len(self.log) > 40:
+            self.log = self.log[-40:]
+
+    def add_beam(self, ax: float, ay: float, bx: float, by: float, color: tuple[int, int, int], ttl: float = 0.12) -> None:
+        self.beams.append(BeamFX(ax, ay, bx, by, color, ttl))
+        if len(self.beams) > 80:
+            self.beams = self.beams[-80:]
+
+    def add_fx(self, x: float, y: float, radius: float, color: tuple[int, int, int], ttl: float = 0.35, text: str = "") -> None:
+        self.fx.append(RingFX(x, y, radius, color, ttl, ttl, text))
+        if len(self.fx) > 60:
+            self.fx = self.fx[-60:]
+
+    def core_open(self, team: int) -> bool:
+        return not any(t.alive for t in self.towers[team].values())
+
+    def all_units(self) -> list[Unit]:
+        return [u for u in self.heroes + self.units if u.alive]
+
+    def is_targetable(self, unit: Unit) -> bool:
+        if not unit.alive:
+            return False
+        if unit.kind == "core" and not self.core_open(unit.team):
+            return False
+        return True
+
+    def enemy_core(self, team: int) -> Unit:
+        return self.cores[1 - team]
+
+    def _toward_enemy_core(self, hero: Hero) -> tuple[float, float]:
+        core = self.enemy_core(hero.team)
+        dx, dy = core.x - hero.x, core.y - hero.y
+        if math.hypot(dx, dy) < 1e-6:
+            return (1.0, 0.0) if hero.team == 0 else (-1.0, 0.0)
+        return normalize(dx, dy)
+
+    def _toward_own_core(self, hero: Hero) -> tuple[float, float]:
+        core = self.cores[hero.team]
+        dx, dy = core.x - hero.x, core.y - hero.y
+        if math.hypot(dx, dy) < 1e-6:
+            return (-1.0, 0.0) if hero.team == 0 else (1.0, 0.0)
+        return normalize(dx, dy)
+
+    # --------------------------------------------------------------- targeting
+    def hero_target(self, hero: Hero, cast_range: float, include_structures: bool = True) -> Unit | None:
+        """Highest max-HP enemy in range; enemy heroes first, then other units."""
+        if not hero.alive:
+            return None
+        candidates: list[tuple[Unit, float]] = []
+        limit = max(0.0, cast_range)
+        for u in self.all_units():
+            if u.team == hero.team:
+                continue
+            if not self.is_targetable(u):
+                continue
+            if not include_structures and u.is_structure:
+                continue
+            d = dist(hero.x, hero.y, u.x, u.y)
+            if d <= limit + u.radius:
+                candidates.append((u, d))
+        if not candidates:
+            return None
+        heroes = [(u, d) for u, d in candidates if u.kind == "hero"]
+        pool = heroes if heroes else candidates
+        pool.sort(key=lambda t: (-t[0].max_hp, t[1], t[0].hp_ratio()))
+        return pool[0][0]
+
+    def _minion_target(self, minion: Unit) -> Unit | None:
+        enemy_team = 1 - minion.team
+        in_range: list[tuple[Unit, float]] = []
+        for u in self.all_units():
+            if u.team != enemy_team or not self.is_targetable(u):
+                continue
+            d = dist(minion.x, minion.y, u.x, u.y)
+            if d <= minion.attack_range + u.radius:
+                in_range.append((u, d))
+        if not in_range:
+            return None
+        # Lane minions prefer opposing minions, then heroes, then structures.
+        order = {"minion": 0, "hero": 1, "tower": 2, "core": 3}
+        in_range.sort(key=lambda t: (order.get(t[0].kind, 5), t[1]))
+        return in_range[0][0]
+
+    def _tower_target(self, tower: Unit) -> Unit | None:
+        enemy_team = 1 - tower.team
+        mins: list[tuple[Unit, float]] = []
+        heroes: list[tuple[Unit, float]] = []
+        for u in self.all_units():
+            if u.team != enemy_team or not self.is_targetable(u) or u.kind not in ("minion", "hero"):
+                continue
+            d = dist(tower.x, tower.y, u.x, u.y)
+            if d <= tower.attack_range + u.radius:
+                (mins if u.kind == "minion" else heroes).append((u, d))
+        if mins:
+            mins.sort(key=lambda t: (-t[0].max_hp, t[1]))
+            return mins[0][0]
+        if heroes:
+            heroes.sort(key=lambda t: (-t[0].max_hp, t[1], t[0].hp_ratio()))
+            return heroes[0][0]
+        return None
+
+    def _neutral_target(self, unit: Unit) -> Unit | None:
+        best: tuple[Unit, float] | None = None
+        for u in self.all_units():
+            if u.team < 0 or u.kind not in ("hero", "minion") or not self.is_targetable(u):
+                continue
+            d = dist(unit.x, unit.y, u.x, u.y)
+            if d <= unit.attack_range + u.radius:
+                if best is None or (u.max_hp, -d) > (best[0].max_hp, -best[1]):
+                    best = (u, d)
+        return best[0] if best else None
+
+    # ---------------------------------------------------------------- damage
+    def _mark_combat(self, hero: Hero | None) -> None:
+        if hero is not None and hero.alive:
+            hero.last_combat_time = self.time
+
+    def deal_damage(self, target: Unit, amount: float, source_team: int, source: Unit | None = None) -> float:
+        if amount <= 0 or not target.alive:
+            return 0.0
+        if target.kind == "core" and not self.core_open(target.team):
+            return 0.0
+        applied = amount
+        active_shield = target.alive_shield(self.time)
+        if active_shield > 0:
+            absorbed = min(active_shield, applied)
+            target.shield -= absorbed
+            applied -= absorbed
+            if applied <= 0:
+                self._mark_combat(source if isinstance(source, Hero) else None)
+                if isinstance(target, Hero):
+                    self._mark_combat(target)
+                return absorbed
+        target.hp -= applied
+        if isinstance(source, Hero):
+            source.damage_done += applied
+            self._mark_combat(source)
+        if isinstance(target, Hero):
+            self._mark_combat(target)
+        if target.hp <= 0:
+            self.handle_death(target, source_team, source)
+        return applied
+
+    def handle_death(self, target: Unit, killer_team: int, source: Unit | None) -> None:
+        if not target.alive:
+            return
+        target.alive = False
+        target.hp = 0.0
+        victim_team = target.team
+        if target.kind == "hero":
+            assert isinstance(target, Hero)
+            target.deaths += 1
+            target.respawn_at = self.time + clamp(4.0 + target.level * 0.5 + self.time / 180.0, 4.0, 10.0)
+            target.shield = 0.0
+            target.slow_until = -1.0
+            target.root_until = -1.0
+            target.silence_until = -1.0
+            target.speed_buff_until = -1.0
+            target.mirror_pos = None
+            target.mirror_until = 0.0
+            self.add_log(f"{target.name} 被击败")
+            enemy_team = 1 - victim_team
+            if enemy_team in (0, 1):
+                if isinstance(source, Hero) and source.team == enemy_team:
+                    source.kills += 1
+                    self.gain_xp(source, 95.0)
+                for h in self.heroes:
+                    if h.team == enemy_team and h is not source and h.alive and dist(h.x, h.y, target.x, target.y) <= 190:
+                        self.gain_xp(h, 45.0)
+                if not isinstance(source, Hero) and enemy_team in (0, 1):
+                    for h in self.heroes:
+                        if h.team == enemy_team and h.alive:
+                            self.gain_xp(h, 35.0)
+            return
+        if target.kind == "minion":
+            enemy_team = 1 - victim_team
+            nearby = [h for h in self.heroes if h.team == enemy_team and h.alive and dist(h.x, h.y, target.x, target.y) <= 140]
+            if nearby:
+                share = MINION_XP / len(nearby)
+                for h in nearby:
+                    self.gain_xp(h, share)
+            return
+        if target.kind == "tower":
+            enemy_team = 1 - victim_team
+            self.add_log(f"{'蓝' if victim_team == 0 else '红'}方门塔倒塌")
+            for h in self.heroes:
+                if h.team == enemy_team:
+                    self.gain_xp(h, 55.0)
+            if self.core_open(victim_team):
+                self.add_log(f"{'蓝' if victim_team == 0 else '红'}方核心护盾解除")
+            return
+        if target.kind == "core":
+            self.add_log(f"{'蓝' if victim_team == 0 else '红'}方核心被摧毁")
+            self.finish(1 - victim_team, "core")
+            return
+        if target.kind == "camp":
+            slot = getattr(target, "camp_slot", None)
+            if slot is not None and 0 <= slot < len(self.camp_slots):
+                self.camp_slots[slot]["respawn_at"] = self.time + CAMP_RESPAWN
+            self.add_log("小野点已清理")
+            if isinstance(source, Hero):
+                self.gain_xp(source, 60.0)
+            else:
+                enemy_team = 1 - target.team if target.team in (0, 1) else killer_team
+                for h in self.heroes:
+                    if h.team == enemy_team and h.alive and dist(h.x, h.y, target.x, target.y) <= 160:
+                        self.gain_xp(h, 40.0)
+            return
+        if target.kind == "boss":
+            self.add_log(f"中央 Boss 被{'蓝' if killer_team == 0 else '红'}方击杀：全队 +1 升级点")
+            for h in self.heroes:
+                if h.team == killer_team:
+                    h.upgrade_points += 1
+                    self.gain_xp(h, 80.0)
+                    if not h.human:
+                        self.auto_spend(h)
+                if h.team == killer_team:
+                    self.add_fx(h.x, h.y, 30, (255, 210, 90), 0.5, "+1 升级点")
+            return
+
+    # --------------------------------------------------------- xp and upgrades
+    def gain_xp(self, hero: Hero, amount: float) -> None:
+        if amount <= 0 or hero.level >= MAX_LEVEL:
+            if hero.level >= MAX_LEVEL:
+                hero.xp = 0.0
+            return
+        hero.xp += amount
+        while hero.level < MAX_LEVEL:
+            need = XP_NEXT[hero.level - 1]
+            if hero.xp < need:
+                break
+            hero.xp -= need
+            old_max = hero.max_hp
+            hero.level += 1
+            hero.max_hp = round(hero.base_max_hp * (1 + HERO_MAX_HP_GROWTH * (hero.level - 1)))
+            hero.attack_damage = hero.base_attack_damage * (1 + HERO_AD_GROWTH * (hero.level - 1))
+            if hero.alive:
+                hero.hp += hero.max_hp - old_max
+            hero.upgrade_points += 1
+            self.add_fx(hero.x, hero.y, 28, (140, 230, 255), 0.5, f"升级 Lv.{hero.level}")
+            self.add_log(f"{hero.name} 升到 {hero.level} 级")
+            if not hero.human:
+                self.auto_spend(hero)
+        if hero.level >= MAX_LEVEL:
+            hero.xp = 0.0
+
+    def auto_spend(self, hero: Hero) -> None:
+        guard = 0
+        while hero.upgrade_points > 0 and guard < 12:
+            guard += 1
+            idx = next((i for i in range(3) if hero.skill_ranks[i] < 3), None)
+            if idx is None:
+                hero.upgrade_points = 0
+                break
+            tier = hero.skill_ranks[idx]
+            # deterministic but varied: alternate the two options per hero/skill/tier
+            option_idx = (hero.slot + tier + idx) % 2
+            self.apply_upgrade(hero, idx, option_idx)
+
+    def available_upgrades(self, hero: Hero) -> list[dict]:
+        options: list[dict] = []
+        for idx in range(3):
+            tier = hero.skill_ranks[idx]
+            if tier >= 3:
+                continue
+            skill = HEROES[hero.key]["skills"][idx]
+            for opt_idx, opt in enumerate(upgrade_options(tier)):
+                options.append({
+                    "skill_idx": idx,
+                    "option_idx": opt_idx,
+                    "tier": tier,
+                    "skill_name": skill["name"],
+                    "name": opt["name"],
+                    "desc": opt["desc"],
+                    "transforms": tier == 2,
+                })
+        return options
+
+    def apply_upgrade(self, hero: Hero, skill_idx: int, option_idx: int) -> bool:
+        tier = hero.skill_ranks[skill_idx]
+        if tier >= 3 or option_idx not in (0, 1) or hero.upgrade_points <= 0:
+            return False
+        hero.skill_choices[skill_idx].append(option_idx)
+        hero.skill_ranks[skill_idx] = tier + 1
+        hero.upgrade_points -= 1
+        self.add_fx(hero.x, hero.y, 25, (255, 220, 120), 0.45, "技能升级")
+        return True
+
+    # ------------------------------------------------------------- skill logic
+    def _aim_direction(self, hero: Hero, target: Unit | None) -> tuple[float, float]:
+        if target is not None:
+            return normalize(target.x - hero.x, target.y - hero.y)
+        return self._toward_enemy_core(hero)
+
+    def _dash_hero(self, hero: Hero, dx: float, dy: float, distance: float, width: float, data: dict) -> list[Unit]:
+        """Move along a fixed direction, stopping at walls.  Returns enemies hit."""
+        if math.hypot(dx, dy) < 1e-6:
+            return []
+        dx, dy = normalize(dx, dy)
+        step = 7.0
+        moved = 0.0
+        sx, sy = hero.x, hero.y
+        hit_units: list[Unit] = []
+        first_hero_pushed = False
+        first_hero_stop = bool(data.get("stop_on_first_hero", False))
+        while moved < distance:
+            inc = min(step, distance - moved)
+            nx, ny = hero.x + dx * inc, hero.y + dy * inc
+            if not is_walkable(nx, ny):
+                break
+            oldx, oldy = hero.x, hero.y
+            hero.x, hero.y = nx, ny
+            moved += inc
+            for u in self.all_units():
+                if u.team == hero.team or not self.is_targetable(u) or u.id in [h.id for h in hit_units]:
+                    continue
+                if u.is_structure:
+                    continue
+                if seg_distance(u.x, u.y, oldx, oldy, hero.x, hero.y) <= width * 0.5 + u.radius:
+                    hit_units.append(u)
+                    if u.kind == "hero" and first_hero_stop:
+                        # stop at the point nearest the hero; fine for prototype.
+                        first_hero_stop = False
+                        moved = distance
+                        break
+            if moved >= distance:
+                break
+        # Apply damage and displacement after movement.
+        dmg = data.get("damage", 0.0)
+        for u in hit_units:
+            if dmg > 0:
+                self.deal_damage(u, dmg, hero.team, hero)
+            if u.kind == "hero" and not first_hero_pushed:
+                kb = data.get("knockback_first", 0.0)
+                if kb > 0 and u.alive:
+                    self._displace(u, dx, dy, kb)
+                first_hero_pushed = True
+            for kind in ("slow",):
+                if data.get(kind, 0) > 0:
+                    self._apply_slow(u, data.get("slow", 0.0), data.get("slow_duration", 0.0))
+        return hit_units
+
+    def _displace(self, unit: Unit, dx: float, dy: float, distance: float) -> None:
+        if distance <= 0 or not unit.alive or unit.is_structure or unit.kind in ("boss",):
+            return
+        dx, dy = normalize(dx, dy)
+        if math.hypot(dx, dy) < 1e-6:
+            return
+        steps = max(1, int(distance / 4.0))
+        step = distance / steps
+        for _ in range(steps):
+            nx, ny = unit.x + dx * step, unit.y + dy * step
+            if not is_walkable(nx, ny):
+                break
+            unit.x, unit.y = nx, ny
+
+    def _apply_slow(self, unit: Unit, pct: float, duration: float) -> None:
+        if not unit.alive or pct <= 0 or duration <= 0 or unit.is_structure:
+            return
+        until = self.time + duration
+        if pct >= unit.slow_pct or until >= unit.slow_until:
+            unit.slow_pct = max(unit.slow_pct if unit.slow_until > self.time else 0.0, pct)
+            unit.slow_until = max(unit.slow_until, until)
+
+    def _apply_root(self, unit: Unit, duration: float) -> None:
+        if not unit.alive or duration <= 0 or unit.is_structure or unit.kind == "boss":
+            return
+        unit.root_until = max(unit.root_until, self.time + duration)
+
+    def _apply_shield(self, unit: Unit, amount: float, duration: float) -> None:
+        if not unit.alive or amount <= 0:
+            return
+        unit.shield = max(unit.shield if unit.shield_until > self.time else 0.0, amount)
+        unit.shield_until = max(unit.shield_until, self.time + max(0.1, duration))
+
+    def _apply_speed_buff(self, unit: Unit, pct: float, duration: float) -> None:
+        if not unit.alive or pct <= 0 or duration <= 0:
+            return
+        unit.speed_buff_pct = max(unit.speed_buff_pct if unit.speed_buff_until > self.time else 0.0, pct)
+        unit.speed_buff_until = max(unit.speed_buff_until, self.time + duration)
+
+    def _team_aura(self, hero: Hero, data: dict, include_team: bool = True) -> None:
+        radius = data.get("radius", 80.0)
+        targets = [h for h in self.heroes if h.alive and h.team == hero.team and dist(h.x, h.y, hero.x, hero.y) <= radius] if include_team else [hero]
+        if hero not in targets:
+            targets.append(hero)
+        for h in targets:
+            if data.get("heal", 0) > 0:
+                heal = data["heal"] * (0.5 if h is not hero else 1.0)
+                h.hp = min(h.max_hp, h.hp + heal)
+            if data.get("shield", 0) > 0:
+                amount = data["shield"] * (0.65 if h is not hero else 1.0)
+                self._apply_shield(h, amount, data.get("shield_duration", 2.0))
+            if data.get("speed_buff_pct", 0) > 0 and (h is hero or data.get("team_share")):
+                self._apply_speed_buff(h, data["speed_buff_pct"] * (0.8 if h is not hero else 1.0), data.get("speed_buff_duration", 1.5))
+        self.add_fx(hero.x, hero.y, radius, (140, 235, 220), 0.45, "护盾" if data.get("shield", 0) > 0 else "回复")
+
+    def _apply_zone_burst(self, z: Zone) -> None:
+        data = z.data
+        dmg = data.get("damage", 0.0)
+        slow = data.get("slow", 0.0)
+        slow_d = data.get("slow_duration", 0.0)
+        root = data.get("root_duration", 0.0)
+        for u in list(self.all_units()):
+            if u.kind == "hero" and u.team == z.team:
+                continue
+            if u.team != -1 and u.team == z.team:
+                continue
+            if u.team >= 0 and u.team == z.team:
+                continue
+            if not self.is_targetable(u):
+                continue
+            d = dist(u.x, u.y, z.x, z.y)
+            if d <= z.radius + u.radius * 0.25:
+                if dmg > 0:
+                    self.deal_damage(u, dmg, z.team, z.owner)
+                if slow > 0:
+                    self._apply_slow(u, slow, slow_d)
+                if root > 0:
+                    self._apply_root(u, root)
+        r = min(100.0, z.radius * 0.55)
+        self.add_fx(z.x, z.y, z.radius, (255, 185, 90), 0.35)
+
+    def cast_skill(self, hero: Hero, idx: int) -> bool:
+        if not hero.alive or idx not in (0, 1, 2):
+            return False
+        if hero.silence_until > self.time:
+            return False
+        skill = hero.skill(idx)
+        shape = skill["shape"]
+        # Mirror return is a free recast on the same skill button.
+        if shape == "mirror_dash" and hero.mirror_until > self.time and hero.mirror_pos is not None:
+            mx, my = hero.mirror_pos
+            if is_walkable(mx, my):
+                hero.x, hero.y = mx, my
+            hero.mirror_pos = None
+            hero.mirror_until = 0.0
+            self.add_fx(hero.x, hero.y, 30, (190, 225, 255), 0.35)
+            return True
+        if hero.skill_cd[idx] > 0:
+            return False
+        cast_range = skill.get("cast_range", 0.0)
+        target: Unit | None = None
+        if shape == "single":
+            target = self.hero_target(hero, cast_range)
+            if target is None:
+                return False
+        elif shape == "dash":
+            if skill.get("dash_mode") == "away":
+                target = self.hero_target(hero, 240.0)
+            else:
+                target = self.hero_target(hero, cast_range)
+        elif shape == "self_aoe":
+            target = None
+        elif shape == "self_buff":
+            target = None
+        elif shape == "mirror_dash":
+            target = self.hero_target(hero, cast_range)
+        else:
+            target = self.hero_target(hero, cast_range)
+        # Set cooldown before scheduling delayed effects.
+        hero.skill_cd[idx] = float(skill.get("cooldown", 5.0))
+
+        if shape == "cone":
+            dx, dy = self._aim_direction(hero, target)
+            delay = float(skill.get("delay", 0.2))
+            hits = max(1, int(skill.get("hits", 1)))
+            interval = float(skill.get("hit_interval", 0.22))
+            for k in range(hits):
+                self.pending.append(PendingEffect("cone", hero, hero.team, dx, dy, deepcopy(skill), delay + k * interval))
+            return True
+
+        if shape == "line" or shape == "boomerang":
+            dx, dy = self._aim_direction(hero, target)
+            speed = float(skill.get("speed", 600.0))
+            range_ = float(skill.get("range", 160.0))
+            width = float(skill.get("width", 20.0))
+            delay = float(skill.get("delay", 0.0))
+            if shape == "boomerang":
+                proj = Projectile(
+                    hero.x, hero.y, dx, dy, speed, range_, width, deepcopy(skill), hero, hero.team,
+                    delay=delay, boomerang=True, origin=(hero.x, hero.y), max_range=range_,
+                )
+                self.projectiles.append(proj)
+            else:
+                self.projectiles.append(Projectile(
+                    hero.x, hero.y, dx, dy, speed, range_, width, deepcopy(skill), hero, hero.team, delay=delay,
+                ))
+            return True
+
+        if shape == "zone":
+            if target is not None:
+                cx, cy = target.x, target.y
+            else:
+                dx, dy = self._toward_enemy_core(hero)
+                reach = float(skill.get("cast_range", 150.0) or 150.0)
+                cx, cy = hero.x + dx * reach, hero.y + dy * reach
+            zone = Zone(
+                "circle", cx, cy, float(skill.get("radius", 60.0)), hero.team, hero,
+                deepcopy(skill), float(skill.get("delay", 0.35)),
+                float(skill.get("zone_duration", 0.0)),
+            )
+            self.zones.append(zone)
+            return True
+
+        if shape == "line_zone":
+            dx, dy = self._aim_direction(hero, target)
+            zone = Zone(
+                "line", hero.x, hero.y, 0.0, hero.team, hero, deepcopy(skill),
+                float(skill.get("delay", 0.25)), float(skill.get("zone_duration", 2.0)),
+                dx=dx, dy=dy, length=float(skill.get("length", 160.0)), width=float(skill.get("width", 32.0)),
+            )
+            self.zones.append(zone)
+            return True
+
+        if shape == "dash":
+            if skill.get("dash_mode") == "away":
+                if target is not None:
+                    dx, dy = normalize(hero.x - target.x, hero.y - target.y)
+                else:
+                    dx, dy = self._toward_own_core(hero)
+            else:
+                dx, dy = self._aim_direction(hero, target)
+            self._dash_hero(hero, dx, dy, float(skill.get("distance", 100.0)), float(skill.get("width", 42.0)), skill)
+            if skill.get("speed_buff_pct", 0) > 0:
+                self._apply_speed_buff(hero, skill["speed_buff_pct"], skill.get("speed_buff_duration", 1.0))
+            self.add_fx(hero.x, hero.y, 18, (170, 225, 255), 0.25)
+            return True
+
+        if shape == "mirror_dash":
+            dx, dy = self._aim_direction(hero, target)
+            oldx, oldy = hero.x, hero.y
+            self._dash_hero(hero, dx, dy, float(skill.get("distance", 95.0)), 20.0, {})
+            hero.mirror_pos = (oldx, oldy)
+            hero.mirror_until = self.time + float(skill.get("recast_window", 3.0))
+            self.add_fx(oldx, oldy, 16, (200, 220, 255), 0.3)
+            return True
+
+        if shape == "self_aoe":
+            if skill.get("self_heal", 0) > 0:
+                hero.hp = min(hero.max_hp, hero.hp + skill["self_heal"])
+                self.add_fx(hero.x, hero.y, 30, (170, 255, 220), 0.4)
+            if skill.get("shield", 0) > 0:
+                self._apply_shield(hero, skill["shield"], skill.get("shield_duration", 2.0))
+            if skill.get("speed_buff_pct", 0) > 0:
+                self._apply_speed_buff(hero, skill["speed_buff_pct"], skill.get("speed_buff_duration", 1.0))
+            self.pending.append(PendingEffect("self_aoe", hero, hero.team, 0.0, 0.0, deepcopy(skill), float(skill.get("delay", 0.3))))
+            return True
+
+        if shape == "self_buff":
+            if skill.get("shield", 0) > 0 or skill.get("heal", 0) > 0 or skill.get("speed_buff_pct", 0) > 0:
+                self._team_aura(hero, skill, include_team=bool(skill.get("team_share", False)))
+            elif skill.get("radius", 0) > 0 and skill.get("zone_duration", 0) > 0:
+                # shield only for self while a separate zone (护律) is created below
+                if skill.get("shield", 0) > 0:
+                    self._apply_shield(hero, skill["shield"], skill.get("shield_duration", 2.0))
+            if skill.get("shield", 0) > 0 and not skill.get("team_share", False) and (skill.get("heal", 0) <= 0 and skill.get("speed_buff_pct", 0) <= 0):
+                self._apply_shield(hero, skill["shield"], skill.get("shield_duration", 2.0))
+            if skill.get("zone_duration", 0) > 0 and (skill.get("zone_slow", 0) > 0 or skill.get("zone_silence", False) or skill.get("zone_damage", 0) > 0):
+                z = Zone(
+                    "circle", hero.x, hero.y, float(skill.get("radius", 80.0)), hero.team, hero,
+                    deepcopy(skill), float(skill.get("delay", 0.2)), float(skill.get("zone_duration", 1.0)),
+                )
+                self.zones.append(z)
+            self.add_fx(hero.x, hero.y, 24, (150, 235, 220), 0.35)
+            return True
+
+        if shape == "single":
+            assert target is not None
+            dmg = float(skill.get("damage", 60.0))
+            bonus = float(skill.get("execute_bonus", 0.0))
+            if bonus > 0:
+                dmg *= 1.0 + bonus * (1.0 - target.hp_ratio())
+            if skill.get("dash_to_target"):
+                tx, ty = target.x, target.y
+                stop_distance = target.radius + hero.radius + 8.0
+                dx, dy = normalize(tx - hero.x, ty - hero.y)
+                for _ in range(60):
+                    d = dist(hero.x, hero.y, tx, ty)
+                    if d <= stop_distance:
+                        break
+                    nx, ny = hero.x + dx * 6.0, hero.y + dy * 6.0
+                    if not is_walkable(nx, ny):
+                        break
+                    hero.x, hero.y = nx, ny
+            self.add_beam(hero.x, hero.y, target.x, target.y, (235, 235, 255), 0.16)
+            self.deal_damage(target, dmg, hero.team, hero)
+            if skill.get("backstep", 0) > 0:
+                dx, dy = normalize(hero.x - target.x, hero.y - target.y)
+                self._dash_hero(hero, dx, dy, float(skill["backstep"]), 8.0, {})
+                self._apply_speed_buff(hero, 0.15, 0.8)
+            return True
+
+        return False
+
+    # ---------------------------------------------------------- unit updates
+    def _attack_with_unit(self, unit: Unit, target: Unit) -> None:
+        if unit.attack_cd > 0 or not target.alive:
+            return
+        unit.attack_cd = unit.attack_interval
+        color = (115, 190, 255) if unit.team == 0 else (255, 125, 115) if unit.team == 1 else (230, 200, 120)
+        self.add_beam(unit.x, unit.y, target.x, target.y, color, 0.11)
+        self.deal_damage(target, unit.attack_damage, unit.team if unit.team in (0, 1) else -1, unit)
+
+    def hero_basic_attack(self, hero: Hero) -> bool:
+        if not hero.alive or hero.attack_cd > 0:
+            return False
+        target = self.hero_target(hero, hero.attack_range)
+        if target is None:
+            return False
+        hero.attack_cd = hero.attack_interval
+        color = (220, 240, 255) if hero.team == 0 else (255, 205, 195)
+        self.add_beam(hero.x, hero.y, target.x, target.y, color, 0.12)
+        self.deal_damage(target, hero.attack_damage, hero.team, hero)
+        return True
+
+    def update_towers(self) -> None:
+        for team in (0, 1):
+            for tower in self.towers[team].values():
+                if not tower.alive:
+                    continue
+                target = self._tower_target(tower)
+                if target is not None:
+                    self._attack_with_unit(tower, target)
+
+    def _spawn_wave(self) -> None:
+        self.wave_number += 1
+        for team in (0, 1):
+            for lane in ("top", "bottom"):
+                path = lane_path(team, lane)
+                total = path_length(path)
+                for i in range(3):
+                    s = 20.0 + i * 15.0
+                    x, y = point_at(path, s)
+                    unit = Unit(
+                        team, "minion", "小兵", x, y, MINION_HP, radius=7.0,
+                        attack_damage=MINION_DAMAGE, attack_range=MINION_RANGE,
+                        attack_interval=MINION_INTERVAL, move_speed=MINION_SPEED,
+                    )
+                    unit.lane_path = path
+                    unit.lane_progress = s
+                    unit.lane_total = total
+                    self.units.append(unit)
+
+    def _maybe_spawn_camps(self) -> None:
+        for i, slot in enumerate(self.camp_slots):
+            unit = slot["unit"]
+            if (unit is None or not unit.alive) and self.time >= slot["respawn_at"]:
+                x, y = slot["pos"]
+                camp = Unit(-1, "camp", "小野怪", x, y, CAMP_HP, radius=16.0, attack_damage=CAMP_DAMAGE, attack_range=CAMP_RANGE, attack_interval=CAMP_INTERVAL)
+                camp.camp_slot = i
+                self.units.append(camp)
+                slot["unit"] = camp
+
+    def _spawn_boss(self, idx: int) -> None:
+        x, y = BOSS_POSITION
+        hp = BOSS_HP[idx]
+        dmg = BOSS_DAMAGE[idx]
+        boss = Unit(-1, "boss", "中央 Boss", x, y, hp, radius=25.0, attack_damage=dmg, attack_range=BOSS_RANGE, attack_interval=BOSS_INTERVAL)
+        self.units.append(boss)
+        self.boss = boss
+        self.add_log(f"{'5:00' if idx == 0 else '10:00'} 中央 Boss 已出现，击杀后全队每人 +1 升级点")
+
+    def _maybe_spawn_boss(self) -> None:
+        while self.next_boss_idx < len(BOSS_SPAWN_TIMES) and self.time >= BOSS_SPAWN_TIMES[self.next_boss_idx]:
+            idx = self.next_boss_idx
+            self.next_boss_idx += 1
+            if self.boss is not None and self.boss.alive:
+                self.boss.alive = False
+                self.add_log("旧 Boss 消失，第二只 Boss 降临")
+            self._spawn_boss(idx)
+
+    def _move_unit(self, unit: Unit, dx: float, dy: float, dt: float) -> None:
+        if not unit.alive or dt <= 0:
+            return
+        speed = unit.move_speed
+        if unit.slow_until > self.time:
+            speed *= max(0.1, 1.0 - unit.slow_pct)
+        if unit.speed_buff_until > self.time:
+            speed *= 1.0 + unit.speed_buff_pct
+        if unit.root_until > self.time:
+            return
+        move_x, move_y = dx * speed * dt, dy * speed * dt
+        nx, ny = collided_move(unit.x, unit.y, move_x, move_y)
+        unit.x, unit.y = nx, ny
+
+    def _move_toward(self, unit: Unit, tx: float, ty: float, dt: float, stop: float = 4.0) -> None:
+        dx, dy = tx - unit.x, ty - unit.y
+        if math.hypot(dx, dy) <= stop:
+            return
+        ndx, ndy = normalize(dx, dy)
+        self._move_unit(unit, ndx, ndy, dt)
+
+    def update_minions(self, dt: float) -> None:
+        for u in self.units:
+            if u.kind != "minion" or not u.alive:
+                continue
+            target = self._minion_target(u)
+            if target is not None:
+                self._attack_with_unit(u, target)
+                continue
+            # Advance along the lane path.
+            speed = MINION_SPEED
+            if u.slow_until > self.time:
+                speed *= max(0.15, 1.0 - u.slow_pct)
+            if u.root_until > self.time:
+                continue
+            u.lane_progress = min(u.lane_total, u.lane_progress + speed * dt)
+            u.x, u.y = point_at(u.lane_path, u.lane_progress)
+
+    def update_neutrals(self, dt: float) -> None:
+        for u in self.units:
+            if not u.alive or u.kind not in ("camp", "boss"):
+                continue
+            target = self._neutral_target(u)
+            if target is not None:
+                self._attack_with_unit(u, target)
+
+    def respawn_hero(self, hero: Hero) -> None:
+        hero.alive = True
+        hero.hp = hero.max_hp
+        hero.shield = 0.0
+        hero.slow_until = -1.0
+        hero.root_until = -1.0
+        hero.silence_until = -1.0
+        hero.speed_buff_until = -1.0
+        hero.mirror_pos = None
+        hero.mirror_until = 0.0
+        hero.attack_cd = 0.0
+        sx, sy = SPAWN_POSITIONS[hero.team]
+        hero.x, hero.y = nearest_walkable(sx, sy, 40.0)
+        hero.ai_path = []
+        hero.ai_goal = None
+        self.add_fx(hero.x, hero.y, 28, (165, 235, 255), 0.5, "重生")
+
+    def update_hero_passives(self, dt: float) -> None:
+        for h in self.heroes:
+            if not h.alive:
+                continue
+            # Out-of-combat regeneration and a strong healing aura at the base.
+            if self.time - h.last_combat_time >= 4.0:
+                h.hp = min(h.max_hp, h.hp + h.max_hp * 0.02 * dt)
+            if dist(h.x, h.y, BASE_CENTERS[h.team][0], BASE_CENTERS[h.team][1]) <= 66.0:
+                h.hp = min(h.max_hp, h.hp + h.max_hp * 0.12 * dt)
+
+    # -------------------------------------------------------------- effect tick
+    def _apply_projectile_hit(self, p: Projectile, target: Unit) -> None:
+        data = p.data
+        if data.get("damage", 0.0) > 0:
+            self.deal_damage(target, data.get("damage", 0.0), p.team, p.owner)
+        if data.get("slow", 0.0) > 0:
+            self._apply_slow(target, data["slow"], data.get("slow_duration", 1.0))
+        if data.get("root_duration", 0.0) > 0:
+            self._apply_root(target, data["root_duration"])
+        if data.get("pull_first_hero", 0.0) > 0 and target.kind == "hero" and not p.pulled_first:
+            p.pulled_first = True
+            if p.owner is not None and p.owner.alive:
+                dx, dy = normalize(p.owner.x - target.x, p.owner.y - target.y)
+                self._displace(target, dx, dy, data["pull_first_hero"])
+        if data.get("knockback", 0.0) > 0:
+            self._displace(target, p.dx, p.dy, data["knockback"])
+
+    def update_projectiles(self, dt: float) -> None:
+        for p in self.projectiles:
+            if p.dead:
+                continue
+            if p.delay > 0:
+                p.delay -= dt
+                if p.delay > 0:
+                    continue
+            step = p.speed * dt
+            steps = max(1, int(math.ceil(step / 5.0)))
+            per = step / steps
+            for _ in range(steps):
+                if p.dead:
+                    break
+                nx, ny = p.x + p.dx * per, p.y + p.dy * per
+                if not is_walkable(nx, ny):
+                    p.dead = True
+                    break
+                p.x, p.y = nx, ny
+                if p.boomerang:
+                    p.travelled += per
+                else:
+                    p.remaining -= per
+                # Collision check against all enemy units.
+                for u in self.all_units():
+                    if u.team == p.team or u.id in p.hit_ids or not self.is_targetable(u):
+                        continue
+                    if seg_distance(u.x, u.y, p.x - p.dx * per, p.y - p.dy * per, p.x, p.y) <= p.width * 0.5 + u.radius:
+                        p.hit_ids.add(u.id)
+                        self._apply_projectile_hit(p, u)
+                        if p.dead:
+                            break
+                if p.boomerang and not p.returning and p.travelled >= p.max_range:
+                    p.returning = True
+                    p.dx, p.dy = -p.dx, -p.dy
+                    p.travelled = 0.0
+                    p.hit_ids = set()
+                    p.pulled_first = False
+                    p.max_range = p.max_range * 0.48
+                elif p.boomerang and p.returning and p.travelled >= p.max_range:
+                    p.dead = True
+                    break
+                elif not p.boomerang and p.remaining <= 0:
+                    p.dead = True
+                    break
+        self.projectiles = [p for p in self.projectiles if not p.dead]
+
+    def _resolve_pending(self, pe: PendingEffect) -> None:
+        hero = pe.caster
+        if not hero.alive:
+            return
+        data = pe.data
+        if pe.kind == "cone":
+            center_x, center_y = hero.x, hero.y
+            target_angle = math.atan2(pe.dy, pe.dx)
+            half = math.radians(data.get("angle", 90.0)) * 0.5
+            rng = float(data.get("range", 150.0))
+            for u in list(self.all_units()):
+                if u.team == hero.team or not self.is_targetable(u):
+                    continue
+                vx, vy = u.x - center_x, u.y - center_y
+                d = math.hypot(vx, vy)
+                if d > rng + u.radius or d < 1e-6:
+                    continue
+                ang = math.atan2(vy, vx)
+                diff = abs((ang - target_angle + math.pi) % (2 * math.pi) - math.pi)
+                if diff <= half:
+                    if data.get("damage", 0) > 0:
+                        self.deal_damage(u, data["damage"], hero.team, hero)
+                    if data.get("slow", 0) > 0:
+                        self._apply_slow(u, data["slow"], data.get("slow_duration", 1.0))
+                    if data.get("root_duration", 0) > 0:
+                        self._apply_root(u, data["root_duration"])
+            self.add_fx(center_x + pe.dx * rng * 0.45, center_y + pe.dy * rng * 0.45, rng * 0.5, (170, 225, 255), 0.25)
+        elif pe.kind == "self_aoe":
+            cx, cy = hero.x, hero.y
+            radius = float(data.get("radius", 75.0))
+            for u in list(self.all_units()):
+                if u.team == hero.team or not self.is_targetable(u):
+                    continue
+                if dist(cx, cy, u.x, u.y) <= radius + u.radius * 0.25:
+                    if data.get("damage", 0) > 0:
+                        self.deal_damage(u, data["damage"], hero.team, hero)
+                    if data.get("slow", 0) > 0:
+                        self._apply_slow(u, data["slow"], data.get("slow_duration", 1.0))
+                    if data.get("root_duration", 0) > 0:
+                        self._apply_root(u, data["root_duration"])
+                    if data.get("knockback", 0) > 0:
+                        dx, dy = normalize(u.x - cx, u.y - cy)
+                        self._displace(u, dx, dy, float(data["knockback"]))
+            self.add_fx(cx, cy, radius, (255, 175, 110), 0.35)
+
+    def update_effects(self, dt: float) -> None:
+        # Pending cone / self AOE bursts
+        for pe in self.pending:
+            pe.delay -= dt
+        resolve = [pe for pe in self.pending if pe.delay <= 0]
+        self.pending = [pe for pe in self.pending if pe.delay > 0]
+        for pe in resolve:
+            self._resolve_pending(pe)
+        self.update_projectiles(dt)
+        self._update_zones(dt)
+        for b in self.beams:
+            b.ttl -= dt
+        self.beams = [b for b in self.beams if b.ttl > 0]
+        for f in self.fx:
+            f.ttl -= dt
+        self.fx = [f for f in self.fx if f.ttl > 0]
+
+    def _zone_contains(self, z: Zone, u: Unit) -> bool:
+        if z.shape == "circle":
+            return dist(z.x, z.y, u.x, u.y) <= z.radius + u.radius * 0.25
+        return seg_distance(u.x, u.y, z.x, z.y, z.x + z.dx * z.length, z.y + z.dy * z.length) <= z.width * 0.5 + u.radius * 0.25
+
+    def _update_zones(self, dt: float) -> None:
+        for z in self.zones:
+            if z.dead:
+                continue
+            z.age += dt
+            data = z.data
+            if not z.active:
+                if z.age < z.delay:
+                    continue
+                z.active = True
+                z.tick_timer = 0.0
+                if z.shape == "circle":
+                    if data.get("zone_trigger_once"):
+                        pass
+                    else:
+                        self._apply_zone_burst(z)
+                        # If there is no lingering zone, this was a one-shot.
+                        if z.duration <= 0:
+                            z.dead = True
+                            continue
+                elif z.shape == "line":
+                    pass
+            z.active_age += dt
+            # Continuous / tick effects only run on lingering zones.
+            if z.shape == "circle" and data.get("zone_trigger_once"):
+                for u in list(self.all_units()):
+                    if not self.is_targetable(u) or u.team == z.team or u.kind != "hero":
+                        continue
+                    if self._zone_contains(z, u):
+                        self.deal_damage(u, data.get("zone_trigger_damage", 0.0), z.team, z.owner)
+                        self._apply_root(u, data.get("zone_trigger_root", 0.0))
+                        z.triggered = True
+                        z.dead = True
+                        self.add_fx(u.x, u.y, 34, (225, 190, 100), 0.3)
+                        break
+                if not z.dead and z.active_age >= z.duration:
+                    z.dead = True
+                continue
+            # Root pulse once after a delay (缓时).
+            if data.get("zone_root_after", 0.0) > 0 and not z.root_done and z.active_age >= data["zone_root_after"]:
+                z.root_done = True
+                for u in list(self.all_units()):
+                    if u.team != z.team and self.is_targetable(u) and self._zone_contains(z, u):
+                        self._apply_root(u, data.get("zone_root_duration", 0.5))
+            for u in list(self.all_units()):
+                if u.team == z.team or not self.is_targetable(u):
+                    continue
+                if not self._zone_contains(z, u):
+                    continue
+                if data.get("zone_slow", 0.0) > 0:
+                    # Short refresh; leaving the zone lets the slow fall off.
+                    self._apply_slow(u, data["zone_slow"], 0.25)
+                if data.get("zone_silence"):
+                    u.silence_until = max(u.silence_until, self.time + 0.18)
+                if data.get("zone_pull", 0.0) > 0 and not u.is_structure:
+                    dx, dy = normalize(z.x - u.x, z.y - u.y)
+                    self._displace(u, dx, dy, data["zone_pull"] * dt)
+            z.tick_timer -= dt
+            if z.tick_timer <= 0:
+                z.tick_timer = max(0.15, data.get("zone_tick_interval", 0.5))
+                if data.get("zone_damage", 0.0) > 0:
+                    for u in list(self.all_units()):
+                        if u.team != z.team and self.is_targetable(u) and self._zone_contains(z, u):
+                            self.deal_damage(u, data["zone_damage"], z.team, z.owner)
+            if z.active_age >= z.duration:
+                z.dead = True
+        self.zones = [z for z in self.zones if not z.dead]
+
+    # --------------------------------------------------------------- game tick
+    def _process_human_input(self, dt: float, inp: dict | None) -> None:
+        hero = self.human
+        if hero is None or not hero.alive or inp is None:
+            return
+        mx, my = inp.get("move", (0.0, 0.0))
+        qx, qy = quantize8(mx, my)
+        if qx or qy:
+            self._move_unit(hero, qx, qy, dt)
+        if inp.get("basic"):
+            self.hero_basic_attack(hero)
+        for idx in inp.get("skills", ()):
+            if idx in (0, 1, 2):
+                self.cast_skill(hero, idx)
+
+    def update(self, dt: float, human_input: dict | None = None) -> None:
+        if self.over:
+            return
+        dt = max(0.0, min(float(dt), 0.06))
+        self.time += dt
+        # Waves, camps, bosses.
+        while self.time >= self.next_wave and self.next_wave < MATCH_DURATION:
+            self._spawn_wave()
+            self.next_wave += WAVE_INTERVAL
+        self._maybe_spawn_camps()
+        self._maybe_spawn_boss()
+        # Cooldowns and respawns.
+        for u in self.heroes + self.units:
+            if u.attack_cd > 0:
+                u.attack_cd = max(0.0, u.attack_cd - dt)
+        for h in self.heroes:
+            for i in range(3):
+                if h.skill_cd[i] > 0:
+                    h.skill_cd[i] = max(0.0, h.skill_cd[i] - dt)
+            if not h.alive and self.time >= h.respawn_at:
+                self.respawn_hero(h)
+        # Player input.
+        self._process_human_input(dt, human_input)
+        # Bots (imported lazily to keep the simulation module independent).
+        from .bot import update_bot
+        for h in self.heroes:
+            if h.alive and not h.human:
+                update_bot(self, h, dt)
+        # Units.
+        self.update_towers()
+        self.update_minions(dt)
+        self.update_neutrals(dt)
+        self.update_effects(dt)
+        self.update_hero_passives(dt)
+        # End conditions.
+        if not self.over and self.time >= MATCH_DURATION:
+            self.settle_timeout()
+
+    def settle_timeout(self) -> None:
+        if self.over:
+            return
+        blue_core = self.cores[0]
+        red_core = self.cores[1]
+        b = blue_core.hp_ratio()
+        r = red_core.hp_ratio()
+        if abs(b - r) > 1e-9:
+            self.finish(0 if b > r else 1, "timeout")
+            return
+        b_t = sum(t.hp_ratio() for t in self.towers[0].values())
+        r_t = sum(t.hp_ratio() for t in self.towers[1].values())
+        if abs(b_t - r_t) > 1e-9:
+            self.finish(0 if b_t > r_t else 1, "timeout")
+            return
+        self.finish(None, "draw")
+
+    def finish(self, winner: int | None, reason: str) -> None:
+        if self.over:
+            return
+        self.over = True
+        self.winner = winner
+        self.reason = reason
+        if winner is None:
+            self.add_log("对局结束：平局")
+        else:
+            what = "摧毁核心" if reason == "core" else "15:00 结算"
+            self.add_log(f"{'蓝' if winner == 0 else '红'}方胜利（{what}）")

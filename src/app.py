@@ -1,32 +1,1308 @@
-"""Minimal initial entry point; the playable prototype is built in later commits."""
+"""Pygame UI for the Xianting bot-match prototype."""
 
 from __future__ import annotations
 
+import math
 import os
+import random
+import sys
+from dataclasses import dataclass
+from pathlib import Path
 
 os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
 
 import pygame
 
+from .draft import DRAFT_ORDER, Draft
+from .game import (
+    BOSS_DAMAGE,
+    BOSS_HP,
+    BOSS_SPAWN_TIMES,
+    CORE_POSITIONS,
+    MATCH_DURATION,
+    MAX_LEVEL,
+    TOWER_POSITIONS,
+    Game,
+    assign_roles,
+)
+from .geometry import (
+    BASE_CENTERS,
+    BOSS_POSITION,
+    BOT_LANE,
+    CAMP_POSITIONS,
+    GATE_SEGMENTS,
+    TOP_LANE,
+    WORLD_H,
+    WORLD_W,
+    lane_path,
+    path_length,
+)
+from .heroes import HEROES, HERO_ORDER, ROLE_LABEL
+
+CANVAS_W, CANVAS_H = 960, 720
+WORLD_SCALE = 1.5
+
+ROOT = Path(__file__).resolve().parents[1]
+FONT_PATH = ROOT / "assets" / "fonts" / "NotoSansSC-Variable.ttf"
+
+# Palette echoes the map blueprint.
+BG = "#09121A"
+PANEL = "#0E1B25"
+PANEL_LIGHT = "#122633"
+LINE = "#294657"
+LINE_BRIGHT = "#3B657A"
+TEXT = "#EAF4FA"
+MUTED = "#9FB7C7"
+GOLD = "#F2C15A"
+GOLD_LIGHT = "#FFE8A6"
+BLUE = "#64B8FF"
+RED = "#FF8278"
+BLUE_DARK = "#254D70"
+RED_DARK = "#5B3744"
+GREEN = "#8FD59A"
+FLOOR = "#30556A"
+JUNGLE = "#2D4B46"
+WALL = "#13232E"
+
+KEY_HINT = {
+    0: "A",
+    1: "B",
+    2: "X",
+    3: "Y",
+}
+
+
+def rgb(value):
+    if isinstance(value, str):
+        return pygame.Color(value)
+    return pygame.Color(*value)
+
+
+@dataclass
+class InputFrame:
+    move: tuple[float, float]
+    held: set[str]
+    pressed: set[str]
+    dirs: list[str]
+    click: tuple[float, float] | None
+    raw_move: tuple[float, float]
+
+
+def _clip_text(text: str, font: pygame.font.Font, max_width: int) -> str:
+    if font.size(text)[0] <= max_width:
+        return text
+    suffix = "…"
+    while text and font.size(text + suffix)[0] > max_width:
+        text = text[:-1]
+    return text + suffix
+
+
+def _wrap_text(text: str, font: pygame.font.Font, max_width: int, max_lines: int = 2) -> list[str]:
+    """Greedy character wrap (CJK text has no spaces to split on)."""
+    lines: list[str] = []
+    line = ""
+    for ch in text:
+        if font.size(line + ch)[0] <= max_width or not line:
+            line += ch
+        else:
+            lines.append(line)
+            line = ch
+            if len(lines) >= max_lines:
+                break
+    if len(lines) < max_lines and line:
+        lines.append(line)
+    if len(lines) == max_lines:
+        joined = "".join(lines)
+        if len(joined) < len(text):
+            last = lines[-1]
+            while last and font.size(last + "…")[0] > max_width:
+                last = last[:-1]
+            lines[-1] = last + "…"
+    return lines
+
+
+class App:
+    def __init__(self) -> None:
+        self.fullscreen = bool(os.environ.get("GIZLET_APP_DIR"))
+        self.swap_ab = os.environ.get("GIZLET_SWAP_AB", "0") == "1"
+        pygame.display.init()
+        pygame.font.init()
+        pygame.joystick.init()
+        pygame.display.set_caption("弦庭")
+        if self.fullscreen:
+            self.window = pygame.display.set_mode((0, 0), pygame.FULLSCREEN)
+        else:
+            self.window = pygame.display.set_mode((CANVAS_W, CANVAS_H), pygame.RESIZABLE)
+        self.canvas = pygame.Surface((CANVAS_W, CANVAS_H)).convert()
+        self.clock = pygame.time.Clock()
+        self.running = True
+        self._fonts: dict[tuple[int, bool], pygame.font.Font] = {}
+        self.view_rect = pygame.Rect(0, 0, CANVAS_W, CANVAS_H)
+        self.pending_click: tuple[float, float] | None = None
+
+        self.scene = "title"
+        self.draft: Draft | None = None
+        self.draft_selected = 0
+        self.bot_timer = 0.0
+        self.choose_selected = 0
+        self.game: Game | None = None
+        self.upgrade_options: list[dict] | None = None
+        self.upgrade_selected = 0
+        self.result_timer = 0.0
+        self.pause_open = False
+        self.pause_selected = 0
+
+        self._prev_buttons: set[str] = set()
+        self._prev_dir_code: str | None = None
+        self._dir_hold_time = 0.0
+        self._dir_next_repeat = 0.38
+
+        self.joystick: pygame.joystick.Joystick | None = None
+        if pygame.joystick.get_count() > 0:
+            try:
+                self.joystick = pygame.joystick.Joystick(0)
+                self.joystick.init()
+            except pygame.error:
+                self.joystick = None
+
+        self.map_bg = self._build_map_background()
+        self._bg_dots = self._build_dots()
+
+    # ------------------------------------------------------------------ fonts
+    def F(self, size: int, bold: bool = False) -> pygame.font.Font:
+        key = (int(size), bool(bold))
+        if key not in self._fonts:
+            try:
+                f = pygame.font.Font(str(FONT_PATH), int(size))
+            except Exception:
+                f = pygame.font.SysFont("microsoftyahei", int(size))
+            if bold:
+                f.set_bold(True)
+            self._fonts[key] = f
+        return self._fonts[key]
+
+    # ------------------------------------------------------------- map drawing
+    def _P(self, x: float, y: float) -> tuple[int, int]:
+        return int(round(x * WORLD_SCALE)), int(round(y * WORLD_SCALE))
+
+    def _build_dots(self) -> pygame.Surface:
+        s = pygame.Surface((CANVAS_W, CANVAS_H), pygame.SRCALPHA)
+        for y in range(22, CANVAS_H, 39):
+            for x in range(18, CANVAS_W, 39):
+                pygame.draw.circle(s, (24, 44, 56, 160), (x, y), 2)
+        return s
+
+    def _lane_canvas_points(self, lane: str) -> list[tuple[int, int]]:
+        return [self._P(x, y) for x, y in (TOP_LANE if lane == "top" else BOT_LANE)]
+
+    def _build_map_background(self) -> pygame.Surface:
+        s = pygame.Surface((CANVAS_W, CANVAS_H)).convert()
+        s.fill(rgb(WALL))
+        s.blit(self._build_dots(), (0, 0))
+        outline = rgb("#6E9EB5")
+        floor = rgb(FLOOR)
+        jungle_col = rgb(JUNGLE)
+        half = int(32 * WORLD_SCALE)
+        border = 5
+
+        def lane_shape(color, extra: int) -> None:
+            for lane in ("top", "bottom"):
+                pts = self._lane_canvas_points(lane)
+                width = half * 2 + extra * 2
+                for a, b in zip(pts, pts[1:]):
+                    pygame.draw.line(s, color, a, b, width)
+                for p in pts:
+                    pygame.draw.circle(s, color, p, half + extra)
+
+        def base_shape(color, extra: int) -> None:
+            for center in BASE_CENTERS.values():
+                cx, cy = self._P(*center)
+                rect = pygame.Rect(0, 0, int(48 * WORLD_SCALE) * 2 + extra * 2, int(56 * WORLD_SCALE) * 2 + extra * 2)
+                rect.center = (cx, cy)
+                pygame.draw.ellipse(s, color, rect)
+            if extra:
+                pass
+
+        def gate_shape(color, extra: int) -> None:
+            for x0, y0, x1, y1 in GATE_SEGMENTS:
+                a, b = self._P(x0, y0), self._P(x1, y1)
+                pygame.draw.line(s, color, a, b, int(42 * WORLD_SCALE) + extra * 2)
+                pygame.draw.circle(s, color, a, int(21 * WORLD_SCALE) + extra)
+                pygame.draw.circle(s, color, b, int(21 * WORLD_SCALE) + extra)
+
+        def jungle_shape(color, extra: int) -> None:
+            cx, cy = self._P(320, 240)
+            rect = pygame.Rect(0, 0, int(290 * WORLD_SCALE) + extra * 2, int(188 * WORLD_SCALE) + extra * 2)
+            rect.center = (cx, cy)
+            pygame.draw.ellipse(s, color, rect)
+
+        # Shoreline: expanded silhouettes under all floor fills.
+        lane_shape(outline, border)
+        base_shape(outline, border)
+        gate_shape(outline, border)
+        jungle_shape(outline, border)
+        # Walkable floor.
+        lane_shape(floor, 0)
+        gate_shape(floor, 0)
+        base_shape(floor, 0)
+        # Jungle floor and gate mouths.
+        jungle_shape(jungle_col, 0)
+        gate_shape(jungle_col, 0)
+        # Team bases.
+        for team, center in BASE_CENTERS.items():
+            cx, cy = self._P(*center)
+            rect = pygame.Rect(0, 0, int(96 * WORLD_SCALE), int(112 * WORLD_SCALE))
+            rect.center = (cx, cy)
+            pygame.draw.ellipse(s, rgb(BLUE_DARK if team == 0 else RED_DARK), rect)
+        # Boss arena and the two camps.
+        bx, by = self._P(*BOSS_POSITION)
+        pygame.draw.circle(s, rgb("#514535"), (bx, by), int(48 * WORLD_SCALE))
+        pygame.draw.circle(s, rgb("#8D7953"), (bx, by), int(48 * WORLD_SCALE), 2)
+        for i, (cx, cy) in enumerate(CAMP_POSITIONS):
+            px, py = self._P(cx, cy)
+            pygame.draw.circle(s, rgb("#3A604A"), (px, py), int(29 * WORLD_SCALE))
+            pygame.draw.circle(s, rgb("#5D8A67"), (px, py), int(29 * WORLD_SCALE), 2)
+        # Subtle lane centre hints.
+        for lane in ("top", "bottom"):
+            pts = self._lane_canvas_points(lane)
+            for a, b in zip(pts, pts[1:]):
+                for t in (0.25, 0.72):
+                    mx, my = int(a[0] + (b[0] - a[0]) * t), int(a[1] + (b[1] - a[1]) * t)
+                    pygame.draw.circle(s, (100, 144, 165), (mx, my), 2)
+        # Static map labels.
+        self._map_badge(s, "上路 · 兵线", self._P(320, 74), 22, MUTED)
+        self._map_badge(s, "下路 · 兵线", self._P(320, 406), 22, MUTED)
+        self._map_badge(s, "中央野区", self._P(320, 163), 19, rgb("#C6E0CE"))
+        return s
+
+    def _map_badge(self, surf: pygame.Surface, text: str, center: tuple[int, int], size: int, color) -> None:
+        font = self.F(size, True)
+        img = font.render(text, True, color)
+        rect = img.get_rect(center=center).inflate(16, 8)
+        pygame.draw.rect(surf, rgb("#10212B"), rect, border_radius=8)
+        pygame.draw.rect(surf, rgb("#36566A"), rect, 1, border_radius=8)
+        surf.blit(img, img.get_rect(center=center))
+
+    # ---------------------------------------------------------------- input
+    def poll_input(self, dt: float) -> InputFrame:
+        keys = pygame.key.get_pressed()
+        a_keys = (pygame.K_SPACE, pygame.K_k, pygame.K_RETURN)
+        b_keys = (pygame.K_j,)
+        x_keys = (pygame.K_i,)
+        y_keys = (pygame.K_u,)
+        held: set[str] = set()
+        if any(keys[k] for k in a_keys):
+            held.add("A")
+        if any(keys[k] for k in b_keys):
+            held.add("B")
+        if any(keys[k] for k in x_keys):
+            held.add("X")
+        if any(keys[k] for k in y_keys):
+            held.add("Y")
+        if keys[pygame.K_ESCAPE] or keys[pygame.K_p]:
+            held.add("START")
+
+        raw_x = (1 if keys[pygame.K_d] or keys[pygame.K_RIGHT] else 0) - (1 if keys[pygame.K_a] or keys[pygame.K_LEFT] else 0)
+        raw_y = (1 if keys[pygame.K_s] or keys[pygame.K_DOWN] else 0) - (1 if keys[pygame.K_w] or keys[pygame.K_UP] else 0)
+
+        jx = jy = 0.0
+        if self.joystick is not None:
+            try:
+                if self.joystick.get_numhats() > 0:
+                    hx, hy = self.joystick.get_hat(0)
+                    jx, jy = float(hx), -float(hy)
+                if self.joystick.get_numaxes() >= 2 and abs(jx) + abs(jy) < 0.5:
+                    ax, ay = self.joystick.get_axis(0), self.joystick.get_axis(1)
+                    if math.hypot(ax, ay) > 0.35:
+                        jx, jy = ax, ay
+                for b in range(min(4, self.joystick.get_numbuttons())):
+                    if not self.joystick.get_button(b):
+                        continue
+                    if self.swap_ab and b in (0, 1):
+                        logical = 1 - b
+                    else:
+                        logical = b
+                    if logical == 0:
+                        held.add("A")
+                    elif logical == 1:
+                        held.add("B")
+                    elif logical == 2:
+                        held.add("X")
+                    elif logical == 3:
+                        held.add("Y")
+                if self.joystick.get_numbuttons() > 7 and self.joystick.get_button(7):
+                    held.add("START")
+            except pygame.error:
+                self.joystick = None
+
+        if abs(jx) + abs(jy) > 0.2:
+            raw_x, raw_y = jx, jy
+        # Snap the movement vector to eight equal-length directions.
+        if abs(raw_x) + abs(raw_y) > 1e-6:
+            ang = math.atan2(raw_y, raw_x)
+            k = round(ang / (math.pi / 4.0))
+            ang = k * math.pi / 4.0
+            qx, qy = math.cos(ang), math.sin(ang)
+        else:
+            qx, qy = 0.0, 0.0
+
+        # Menu direction edges, with a hold-to-repeat after 0.38 s.
+        code: str | None = None
+        if abs(qx) + abs(qy) > 1e-6:
+            if abs(qx) >= abs(qy):
+                code = "right" if qx > 0 else "left"
+            else:
+                code = "down" if qy > 0 else "up"
+        dirs: list[str] = []
+        if code != self._prev_dir_code:
+            self._prev_dir_code = code
+            self._dir_hold_time = 0.0
+            self._dir_next_repeat = 0.38
+            if code is not None:
+                dirs.append(code)
+        elif code is not None:
+            self._dir_hold_time += dt
+            if self._dir_hold_time >= self._dir_next_repeat:
+                dirs.append(code)
+                self._dir_next_repeat += 0.14
+        else:
+            self._dir_hold_time = 0.0
+
+        pressed = held - self._prev_buttons
+        self._prev_buttons = set(held)
+        click = self.pending_click
+        self.pending_click = None
+        return InputFrame((qx, qy), held, pressed, dirs, click, (raw_x, raw_y))
+
+    # ------------------------------------------------------------- state flow
+    def start_draft(self) -> None:
+        self.draft = Draft(seed=random.randrange(1, 1_000_000))
+        self.draft_selected = 0
+        self.bot_timer = 0.65 if not self.draft.is_human_turn() else 0.0
+        self.scene = "draft"
+        self.pause_open = False
+
+    def start_game(self, blue_keys: list[str], red_keys: list[str], human_slot: int) -> None:
+        self.game = Game(blue_keys, red_keys, human_slot=human_slot, seed=random.randrange(1, 1_000_000))
+        self.scene = "game"
+        self.upgrade_options = None
+        self.upgrade_selected = 0
+        self.result_timer = 0.0
+        self.pause_open = False
+        self.pause_selected = 0
+
+    def _open_upgrade_overlay_if_needed(self) -> None:
+        g = self.game
+        if g is None or g.over or g.human is None:
+            return
+        if g.human.upgrade_points <= 0:
+            self.upgrade_options = None
+            return
+        opts = g.available_upgrades(g.human)
+        if not opts:
+            g.human.upgrade_points = 0
+            self.upgrade_options = None
+            return
+        self.upgrade_options = opts
+        self.upgrade_selected = max(0, min(self.upgrade_selected, len(opts) - 1))
+
+    def _draft_card_rects(self) -> list[pygame.Rect]:
+        rects = []
+        for i in range(10):
+            col, row = i % 5, i // 5
+            rects.append(pygame.Rect(20 + col * 184, 92 + row * 144, 172, 132))
+        return rects
+
+    def _choose_card_rects(self) -> list[pygame.Rect]:
+        rects = []
+        for i in range(3):
+            rects.append(pygame.Rect(165 + i * 220, 250, 190, 260))
+        return rects
+
+    def handle_input(self, inp: InputFrame, dt: float) -> None:
+        if self.scene == "title":
+            if "A" in inp.pressed or (inp.click is not None and pygame.Rect(300, 444, 360, 74).collidepoint(inp.click)):
+                self.start_draft()
+            return
+        if self.scene == "draft":
+            self._handle_draft(inp, dt)
+            return
+        if self.scene == "choose":
+            self._handle_choose(inp)
+            return
+        if self.scene == "game":
+            self._handle_game(inp, dt)
+
+    def _handle_draft(self, inp: InputFrame, dt: float) -> None:
+        assert self.draft is not None
+        d = self.draft
+        if d.done:
+            self.scene = "choose"
+            self.choose_selected = 0
+            return
+        if not d.is_human_turn():
+            self.bot_timer -= dt
+            if self.bot_timer <= 0:
+                d.bot_step()
+                self.bot_timer = 0.65
+                self._after_draft_action()
+            return
+        # Human turn: mouse click or D-pad + A.
+        clicked = None
+        if inp.click is not None:
+            for i, rect in enumerate(self._draft_card_rects()):
+                if rect.collidepoint(inp.click):
+                    clicked = i
+                    break
+        if clicked is not None:
+            self.draft_selected = clicked
+        for direction in inp.dirs:
+            if direction == "left" and self.draft_selected % 5 > 0:
+                self.draft_selected -= 1
+            elif direction == "right" and self.draft_selected % 5 < 4:
+                self.draft_selected += 1
+            elif direction == "up" and self.draft_selected >= 5:
+                self.draft_selected -= 5
+            elif direction == "down" and self.draft_selected < 5:
+                self.draft_selected += 5
+        confirm = "A" in inp.pressed or clicked is not None
+        if confirm:
+            key = HERO_ORDER[self.draft_selected]
+            if key in d.available:
+                d.apply(key)
+                self._after_draft_action()
+        if "B" in inp.pressed:
+            self.scene = "title"
+
+    def _after_draft_action(self) -> None:
+        d = self.draft
+        assert d is not None
+        if d.done:
+            self.scene = "choose"
+            self.choose_selected = 0
+            return
+        # Keep the cursor on a still-available hero.
+        if HERO_ORDER[self.draft_selected] not in d.available:
+            for i in range(10):
+                idx = (self.draft_selected + i) % 10
+                if HERO_ORDER[idx] in d.available:
+                    self.draft_selected = idx
+                    break
+        if not d.is_human_turn():
+            self.bot_timer = 0.65
+
+    def _handle_choose(self, inp: InputFrame) -> None:
+        assert self.draft is not None
+        if not self.draft.blue_picks:
+            self.scene = "title"
+            return
+        clicked = None
+        if inp.click is not None:
+            for i, rect in enumerate(self._choose_card_rects()):
+                if rect.collidepoint(inp.click):
+                    clicked = i
+                    break
+        if clicked is not None:
+            self.choose_selected = clicked
+        for direction in inp.dirs:
+            if direction in ("left", "up"):
+                self.choose_selected = (self.choose_selected - 1) % len(self.draft.blue_picks)
+            elif direction in ("right", "down"):
+                self.choose_selected = (self.choose_selected + 1) % len(self.draft.blue_picks)
+        if "A" in inp.pressed or clicked is not None:
+            self.start_game(self.draft.blue_picks, self.draft.red_picks, self.choose_selected)
+        elif "B" in inp.pressed:
+            self.scene = "title"
+
+    def _upgrade_card_rects(self) -> list[pygame.Rect]:
+        n = len(self.upgrade_options or [])
+        rects: list[pygame.Rect] = []
+        for i in range(n):
+            row, col = i // 2, i % 2
+            rects.append(pygame.Rect(246 + col * 354, 150 + row * 162, 334, 132))
+        return rects
+
+    def _handle_upgrade_overlay(self, inp: InputFrame) -> None:
+        g = self.game
+        assert g is not None and g.human is not None and self.upgrade_options is not None
+        opts = self.upgrade_options
+        n = len(opts)
+        if n == 0:
+            self.upgrade_options = None
+            return
+        clicked = None
+        if inp.click is not None:
+            for i, rect in enumerate(self._upgrade_card_rects()):
+                if rect.collidepoint(inp.click):
+                    clicked = i
+                    break
+        if clicked is not None:
+            self.upgrade_selected = clicked
+        for direction in inp.dirs:
+            if direction in ("left", "right"):
+                self.upgrade_selected = (self.upgrade_selected + (1 if direction == "right" else -1)) % n
+            elif direction == "up":
+                self.upgrade_selected = (self.upgrade_selected - 2) % n if n > 1 else 0
+            elif direction == "down":
+                self.upgrade_selected = (self.upgrade_selected + 2) % n if n > 1 else 0
+        if "A" in inp.pressed or clicked is not None:
+            opt = opts[self.upgrade_selected]
+            ok = g.apply_upgrade(g.human, opt["skill_idx"], opt["option_idx"])
+            if ok:
+                self.upgrade_selected = min(self.upgrade_selected, max(0, len(opts) - 1))
+                if g.human.upgrade_points > 0:
+                    self._open_upgrade_overlay_if_needed()
+                else:
+                    self.upgrade_options = None
+        elif "B" in inp.pressed:
+            # Do not discard the point; simply keep the overlay open.
+            pass
+
+    def _restart_to_title(self) -> None:
+        self.scene = "title"
+        self.game = None
+        self.draft = None
+        self.upgrade_options = None
+        self.pause_open = False
+
+    def _pause_button_rects(self) -> list[pygame.Rect]:
+        return [pygame.Rect(270, 346, 420, 58), pygame.Rect(270, 420, 420, 58)]
+
+    def _handle_pause(self, inp: InputFrame) -> None:
+        if "START" in inp.pressed or "B" in inp.pressed:
+            self.pause_open = False
+            return
+        clicked = None
+        if inp.click is not None:
+            for i, rect in enumerate(self._pause_button_rects()):
+                if rect.collidepoint(inp.click):
+                    clicked = i
+                    break
+        if clicked is not None:
+            self.pause_selected = clicked
+        for direction in inp.dirs:
+            if direction in ("left", "up"):
+                self.pause_selected = (self.pause_selected - 1) % 2
+            elif direction in ("right", "down"):
+                self.pause_selected = (self.pause_selected + 1) % 2
+        if "A" in inp.pressed or clicked is not None:
+            if self.pause_selected == 0:
+                self.pause_open = False
+            else:
+                self._restart_to_title()
+
+    def _handle_game(self, inp: InputFrame, dt: float) -> None:
+        g = self.game
+        assert g is not None
+        if g.over:
+            # Two large result buttons: rematch (A) / title (B).
+            if "A" in inp.pressed or (inp.click is not None and pygame.Rect(286, 560, 186, 52).collidepoint(inp.click)):
+                self.start_draft()
+            elif "B" in inp.pressed or (inp.click is not None and pygame.Rect(488, 560, 186, 52).collidepoint(inp.click)):
+                self._restart_to_title()
+            return
+        if self.pause_open:
+            self._handle_pause(inp)
+            return
+        if self.upgrade_options is not None:
+            self._handle_upgrade_overlay(inp)
+            return
+        if "START" in inp.pressed:
+            self.pause_open = True
+            self.pause_selected = 0
+            return
+        if g.human is not None and not g.human.alive:
+            human_input = {"move": (0.0, 0.0), "basic": False, "skills": []}
+        else:
+            skills = []
+            for key, idx in (("B", 0), ("X", 1), ("Y", 2)):
+                if key in inp.pressed:
+                    skills.append(idx)
+            human_input = {
+                "move": inp.move,
+                "basic": "A" in inp.held,
+                "skills": skills,
+            }
+        g.update(dt, human_input)
+        if not g.over:
+            self._open_upgrade_overlay_if_needed()
+        else:
+            self.upgrade_options = None
+            self.result_timer = 0.0
+
+    # --------------------------------------------------------------- drawing
+    def draw(self) -> None:
+        if self.scene == "title":
+            self._draw_title()
+        elif self.scene == "draft":
+            self._draw_draft()
+        elif self.scene == "choose":
+            self._draw_choose()
+        elif self.scene == "game":
+            self._draw_game()
+            if self.game is not None and self.game.over:
+                self._draw_result()
+            elif self.pause_open:
+                self._draw_pause_overlay()
+            elif self.upgrade_options is not None:
+                self._draw_upgrade_overlay()
+
+    def _draw_text(self, surf: pygame.Surface, text: str, size: int, color, pos, bold: bool = False, anchor="topleft") -> pygame.Rect:
+        img = self.F(size, bold).render(text, True, rgb(color))
+        rect = img.get_rect(**{anchor: pos})
+        surf.blit(img, rect)
+        return rect
+
+    def _panel(self, surf: pygame.Surface, rect: pygame.Rect, fill=PANEL, outline=LINE, radius: int = 16, width: int = 2) -> None:
+        pygame.draw.rect(surf, rgb(fill), rect, border_radius=radius)
+        pygame.draw.rect(surf, rgb(outline), rect, width, border_radius=radius)
+
+    def _draw_bar(self, surf: pygame.Surface, rect: pygame.Rect, ratio: float, color, back="#10212B") -> None:
+        ratio = max(0.0, min(1.0, ratio))
+        pygame.draw.rect(surf, rgb(back), rect, border_radius=rect.height // 2)
+        if ratio > 0:
+            inner = pygame.Rect(rect.x, rect.y, max(2, int(rect.w * ratio)), rect.h)
+            pygame.draw.rect(surf, rgb(color), inner, border_radius=rect.height // 2)
+
+    def _draw_title(self) -> None:
+        s = self.canvas
+        s.blit(self._bg_dots, (0, 0))
+        # A faint piece of the arena underneath.
+        bg = self.map_bg.copy()
+        fade = pygame.Surface((CANVAS_W, CANVAS_H), pygame.SRCALPHA)
+        fade.fill((7, 14, 22, 228))
+        s.blit(bg, (0, 0))
+        s.blit(fade, (0, 0))
+        # Decorative rings.
+        for r, alpha in ((280, 24), (200, 36), (125, 48)):
+            ring = pygame.Surface((CANVAS_W, CANVAS_H), pygame.SRCALPHA)
+            pygame.draw.circle(ring, (242, 193, 90, alpha), (CANVAS_W // 2, 286), r, 2)
+            s.blit(ring, (0, 0))
+        self._draw_text(s, "弦庭", 132, TEXT, (CANVAS_W // 2, 210), True, "center")
+        self._draw_text(s, "X I A N T I N G", 24, GOLD, (CANVAS_W // 2, 302), True, "center")
+        self._draw_text(s, "3v3 双线 · 掌机机器人对战原型", 26, MUTED, (CANVAS_W // 2, 352), False, "center")
+        # Start button.
+        rect = pygame.Rect(300, 444, 360, 74)
+        self._panel(s, rect, fill="#163242", outline=GOLD, radius=22, width=2)
+        self._draw_text(s, "开始对战", 30, GOLD_LIGHT, rect.center, True, "center")
+        self._draw_text(s, "按 A / Enter 或点击开始", 18, MUTED, (CANVAS_W // 2, 536), False, "center")
+        # Controls and rules.
+        controls = [
+            "十字键 / WASD  移动      A / 空格·K  确认、普攻",
+            "B / J  技能一      X / I  技能二      Y / U  技能三",
+            "START / Esc  暂停或继续      B  返回上一级",
+            "技能自动选择最大生命值最高的目标；不需要手动瞄准",
+        ]
+        y = 584
+        for line in controls:
+            self._draw_text(s, line, 18, MUTED, (CANVAS_W // 2, y), False, "center")
+            y += 25
+        self._draw_text(s, "v0.1 机器人对战原型 · 所有对手与队友均由简单 bot 控制", 16, "#7896A8", (CANVAS_W // 2, 700), False, "center")
+
+    def _hero_emblem(self, surf: pygame.Surface, cx: int, cy: int, r: int, key: str, ring=None, dim: bool = False) -> None:
+        data = HEROES[key]
+        color = rgb(data["color"])
+        if dim:
+            color = color.lerp(rgb("#13232E"), 0.55)
+        pygame.draw.circle(surf, rgb("#08141C"), (cx + 3, cy + 4), r + 3)
+        pygame.draw.circle(surf, ring if ring is not None else color, (cx, cy), r + 3)
+        pygame.draw.circle(surf, color, (cx, cy), r)
+        # light top-left highlight
+        pygame.draw.arc(surf, (255, 255, 255), (cx - r + 5, cy - r + 5, r * 2 - 10, r * 2 - 10), math.radians(205), math.radians(305), max(2, r // 14))
+        glyph_color = rgb("#071219") if sum(color[:3]) > 380 else rgb("#F4FBFF")
+        glyph = self.F(int(r * 0.92), True).render(data["glyph"], True, glyph_color)
+        surf.blit(glyph, glyph.get_rect(center=(cx, cy + 1)))
+
+    def _draw_hero_card(self, rect: pygame.Rect, key: str, state: str = "available", selected: bool = False, big: bool = False) -> None:
+        s = self.canvas
+        data = HEROES[key]
+        if state in ("blue_ban", "red_ban"):
+            fill, edge = "#121C25", "#4E2D30" if state == "red_ban" else "#334B61"
+        elif state == "blue_pick":
+            fill, edge = "#163247", BLUE
+        elif state == "red_pick":
+            fill, edge = "#35212A", RED
+        else:
+            fill, edge = PANEL, LINE_BRIGHT if not selected else GOLD
+        if selected:
+            edge = GOLD
+        self._panel(s, rect, fill=fill, outline=edge, radius=14, width=4 if selected else 2)
+        dim = state in ("blue_ban", "red_ban")
+        ring_col = rgb(BLUE if state == "blue_pick" else RED if state == "red_pick" else LINE_BRIGHT)
+        title_col = TEXT if not dim else MUTED
+        if big:
+            self._hero_emblem(s, rect.x + 54, rect.y + 62, 36, key, ring=ring_col, dim=dim)
+            self._draw_text(s, data["name"], 36, title_col, (rect.x + 104, rect.y + 20), True)
+            self._draw_text(s, data["title"], 20, MUTED, (rect.x + 104, rect.y + 64), False)
+            self._draw_text(s, f"生命 {data['max_hp']}", 17, "#C8DDE9", (rect.x + 18, rect.y + 122), False)
+            self._draw_text(s, f"{ROLE_LABEL[data['role']]} · {data['role_detail']}", 16, "#B4CCDA", (rect.x + 18, rect.y + 150), False)
+            if data.get("jungle"):
+                self._draw_text(s, "可打野", 15, GREEN, (rect.x + 18, rect.y + 182), False)
+            self._draw_text(s, f"难度 {data['difficulty']}", 15, MUTED, (rect.right - 16, rect.y + 182), False, "topright")
+        else:
+            self._hero_emblem(s, rect.x + 38, rect.y + 42, 26, key, ring=ring_col, dim=dim)
+            self._draw_text(s, data["name"], 25, title_col, (rect.x + 74, rect.y + 15), True)
+            self._draw_text(s, data["title"], 16, MUTED, (rect.x + 74, rect.y + 46), False)
+            self._draw_text(s, f"生命 {data['max_hp']} · {ROLE_LABEL[data['role']]}", 13, "#B6CEDD", (rect.x + 12, rect.y + 86), False)
+            if state == "available":
+                self._draw_text(s, "可野" if data.get("jungle") else data["role_detail"], 12, GREEN if data.get("jungle") else "#86A4B7", (rect.x + 12, rect.y + 108), False)
+                if data.get("jungle"):
+                    self._draw_text(s, data["role_detail"], 11, "#7F9CAC", (rect.x + 52, rect.y + 109), False)
+        # Status ribbon.
+        label = {"blue_ban": "蓝方禁用", "red_ban": "红方禁用", "blue_pick": "蓝方选择", "red_pick": "红方选择"}.get(state)
+        if label and not big:
+            col = BLUE if state.startswith("blue") else RED
+            badge = pygame.Rect(rect.right - 80, rect.bottom - 29, 70, 22)
+            pygame.draw.rect(s, col, badge, border_radius=8)
+            self._draw_text(s, label, 13, "#07131B", badge.center, True, "center")
+
+    def _draw_draft(self) -> None:
+        s = self.canvas
+        assert self.draft is not None
+        d = self.draft
+        s.fill(rgb(BG))
+        s.blit(self._bg_dots, (0, 0))
+        self._draw_text(s, "禁用与选择", 38, TEXT, (24, 16), True)
+        sub = "十名英雄全部用完 · 六选四禁" if not d.done else "选人完成"
+        self._draw_text(s, sub, 18, MUTED, (24, 64), False)
+        # current prompt
+        if not d.done:
+            human = d.is_human_turn()
+            prompt = f"轮到你：{d.current_label}" if human else f"机器人行动中：{d.current_label}"
+            color = GOLD_LIGHT if human else MUTED
+            self._draw_text(s, prompt, 23, color, (CANVAS_W - 26, 28), True, "topright")
+            tip = "方向键选择 · A 确认 · 点击英雄也可选择" if human else "请稍候…"
+            self._draw_text(s, tip, 16, MUTED, (CANVAS_W - 26, 62), False, "topright")
+        # hero grid
+        for i, rect in enumerate(self._draft_card_rects()):
+            key = HERO_ORDER[i]
+            state = d.hero_state(key)
+            self._draw_hero_card(rect, key, state, selected=(i == self.draft_selected and d.is_human_turn()))
+        # action history strip
+        hist = pygame.Rect(20, 390, 920, 234)
+        self._panel(s, hist, fill=PANEL, outline=LINE, radius=16)
+        self._draw_text(s, "选人记录", 20, GOLD, (hist.x + 18, hist.y + 12), True)
+        for i, (team, kind) in enumerate(DRAFT_ORDER):
+            col, row = i % 5, i // 5
+            x = hist.x + 18 + col * 181
+            y = hist.y + 51 + row * 78
+            chip = pygame.Rect(x, y, 169, 64)
+            done = i < len(d.actions)
+            self._panel(s, chip, fill="#132633" if done else "#0B1721", outline=COLOR_FOR_TEAM[team], radius=10, width=2 if done else 1)
+            step_text = f"{'蓝方' if team == 0 else '红方'} {'禁' if kind == 'ban' else '选'}"
+            self._draw_text(s, step_text, 14, COLOR_FOR_TEAM[team], (chip.x + 10, chip.y + 6), True)
+            if done:
+                act = d.actions[i]
+                hero = HEROES[act.hero_key]
+                self._draw_text(s, f"{hero['name']} · {hero['title']}", 20, TEXT, (chip.x + 10, chip.y + 27), True)
+            else:
+                self._draw_text(s, "—", 20, "#496171", (chip.x + 10, chip.y + 27), False)
+        self._draw_text(s, "顺序：蓝禁 → 红禁 → 蓝禁 → 红禁 → 红选 → 蓝选 → 红选 → 蓝选 → 红选 → 蓝选", 14, MUTED, (24, 690), False, "midleft")
+        self._draw_text(s, "B 返回标题", 15, MUTED, (CANVAS_W - 24, 690), False, "midright")
+
+    def _draw_choose(self) -> None:
+        s = self.canvas
+        assert self.draft is not None
+        s.fill(rgb(BG))
+        s.blit(self._bg_dots, (0, 0))
+        self._draw_text(s, "选择你操控的英雄", 40, TEXT, (CANVAS_W // 2, 80), True, "center")
+        self._draw_text(s, "蓝方已选三名英雄；另外两名将由机器人控制", 21, MUTED, (CANVAS_W // 2, 132), False, "center")
+        rects = self._choose_card_rects()
+        for i, key in enumerate(self.draft.blue_picks):
+            self._draw_hero_card(rects[i], key, state="blue_pick", selected=(i == self.choose_selected), big=True)
+        self._panel(s, pygame.Rect(200, 574, 560, 58), fill="#163242", outline=GOLD, radius=16)
+        self._draw_text(s, "方向键切换 · A 确认出战 · 点击卡片直接选择", 19, GOLD_LIGHT, (CANVAS_W // 2, 603), True, "center")
+        self._draw_text(s, "选中一名你愿意操作的英雄，开始对局。", 16, MUTED, (CANVAS_W // 2, 676), False, "center")
+
+    # ----------------------------------------------------------- game drawing
+    def _draw_game(self) -> None:
+        g = self.game
+        s = self.canvas
+        assert g is not None
+        s.blit(self.map_bg, (0, 0))
+        self._draw_zones(s, g)
+        self._draw_units(s, g)
+        self._draw_beams_and_fx(s, g)
+        self._draw_hud(s, g)
+
+    def _draw_zones(self, s: pygame.Surface, g: Game) -> None:
+        overlay = pygame.Surface((CANVAS_W, CANVAS_H), pygame.SRCALPHA)
+        # Pending telegraphs: cones and self AOE bursts.
+        for pe in g.pending:
+            hero = pe.caster
+            if not hero.alive:
+                continue
+            hx, hy = self._P(hero.x, hero.y)
+            if pe.kind == "cone":
+                r = int(pe.data.get("range", 150) * WORLD_SCALE)
+                ang = math.degrees(math.atan2(pe.dy, pe.dx))
+                half = pe.data.get("angle", 90.0) / 2.0
+                points = [(hx, hy)]
+                for k in range(9):
+                    a = math.radians(ang - half + (2 * half) * k / 8)
+                    points.append((int(hx + math.cos(a) * r), int(hy + math.sin(a) * r)))
+                pygame.draw.polygon(overlay, (255, 219, 130, 48), points)
+                pygame.draw.lines(overlay, (255, 228, 155, 180), False, points[1:] + [points[1]], 2)
+            elif pe.kind == "self_aoe":
+                r = int(pe.data.get("radius", 70) * WORLD_SCALE)
+                pygame.draw.circle(overlay, (255, 180, 110, 48), (hx, hy), r)
+                pygame.draw.circle(overlay, (255, 220, 155, 190), (hx, hy), r, 2)
+        # Zones and line zones.
+        for z in g.zones:
+            if z.shape == "circle":
+                cx, cy = self._P(z.x, z.y)
+                r = int(z.radius * WORLD_SCALE)
+                if not z.active:
+                    pygame.draw.circle(overlay, (255, 210, 120, 26), (cx, cy), r)
+                    pygame.draw.circle(overlay, (255, 225, 145, 190), (cx, cy), r, 2)
+                    rem = max(0.0, z.delay - z.age)
+                    if rem > 0:
+                        self._draw_alpha_text(overlay, f"{rem:.1f}", 16, (255, 236, 188, 210), (cx, cy + r + 12), True, "center")
+                else:
+                    damage = z.data.get("zone_damage", 0) > 0 or z.data.get("zone_trigger_damage", 0) > 0 or z.data.get("damage", 0) > 0
+                    slow = z.data.get("zone_slow", 0) > 0 or z.data.get("zone_silence") or z.data.get("root_after", 0) > 0
+                    col = (255, 184, 104) if damage else (155, 210, 255)
+                    pygame.draw.circle(overlay, (*col, 30), (cx, cy), r)
+                    pygame.draw.circle(overlay, (*col, 180), (cx, cy), r, 2)
+                    if z.data.get("zone_trigger_once") and not z.triggered:
+                        for k in range(3):
+                            a = math.radians(90 + k * 120)
+                            pygame.draw.line(overlay, (255, 235, 170, 180), (cx + math.cos(a) * r * 0.25, cy + math.sin(a) * r * 0.25), (cx + math.cos(a) * r * 0.8, cy + math.sin(a) * r * 0.8), 2)
+            else:
+                ax, ay = self._P(z.x, z.y)
+                bx, by = self._P(z.x + z.dx * z.length, z.y + z.dy * z.length)
+                w = int(max(10, z.width * WORLD_SCALE))
+                if not z.active:
+                    pygame.draw.line(overlay, (255, 225, 145, 170), (ax, ay), (bx, by), w + 2)
+                    pygame.draw.line(overlay, (255, 210, 120, 26), (ax, ay), (bx, by), max(2, w - 4))
+                else:
+                    pygame.draw.line(overlay, (255, 184, 104, 34), (ax, ay), (bx, by), w)
+                    pygame.draw.line(overlay, (255, 211, 140, 150), (ax, ay), (bx, by), 2)
+        # Projectiles.
+        for p in g.projectiles:
+            if p.delay > 0:
+                continue
+            px, py = self._P(p.x, p.y)
+            col = (255, 220, 150) if p.boomerang else (190, 235, 255)
+            pygame.draw.circle(overlay, (*col, 130), (px, py), max(4, int(p.width * WORLD_SCALE * 0.35)))
+            pygame.draw.circle(overlay, (255, 255, 255, 230), (px, py), max(2, int(p.width * WORLD_SCALE * 0.12)))
+            # tail
+            for k in range(1, 4):
+                tx = int(px - p.dx * k * 8)
+                ty = int(py - p.dy * k * 8)
+                pygame.draw.circle(overlay, (*col, max(10, 100 - 20 * k)), (tx, ty), max(2, int(p.width * WORLD_SCALE * 0.3) - k))
+        s.blit(overlay, (0, 0))
+
+    def _draw_alpha_text(self, surf: pygame.Surface, text: str, size: int, color, center, bold=False, anchor="center") -> None:
+        img = self.F(size, bold).render(text, True, color[:3])
+        img.set_alpha(color[3] if len(color) > 3 else 255)
+        surf.blit(img, img.get_rect(**{anchor: center}))
+
+    def _draw_units(self, s: pygame.Surface, g: Game) -> None:
+        # Structures / minions / neutrals, then heroes.  Draw back-to-front by y.
+        drawables: list[tuple[float, str, object]] = []
+        for u in g.units:
+            if not u.alive:
+                continue
+            drawables.append((u.y, "unit", u))
+        for h in g.heroes:
+            if h.alive:
+                drawables.append((h.y, "hero", h))
+        drawables.sort(key=lambda item: item[0])
+        for _, kind, u in drawables:
+            if kind == "hero":
+                self._draw_hero(s, g, u)
+            elif u.kind == "minion":
+                self._draw_minion(s, u)
+            elif u.kind == "tower":
+                self._draw_tower(s, u)
+            elif u.kind == "core":
+                self._draw_core(s, g, u)
+            elif u.kind == "camp":
+                self._draw_camp(s, u)
+            elif u.kind == "boss":
+                self._draw_boss(s, u)
+        # Highlight the unit the human's next basic attack would pick.
+        if g.human is not None and g.human.alive:
+            t = g.hero_target(g.human, g.human.attack_range)
+            if t is not None:
+                tx, ty = self._P(t.x, t.y)
+                r = int(t.radius * WORLD_SCALE) + 12
+                for ox, oy, sx, sy in ((-1, -1, 1, 1), (1, -1, -1, 1), (-1, 1, 1, -1), (1, 1, -1, -1)):
+                    p1 = (tx + ox * r, ty + oy * r)
+                    p2 = (tx + ox * r + sx * 11, ty + oy * r)
+                    p3 = (tx + ox * r, ty + oy * r + sy * 11)
+                    pygame.draw.lines(s, rgb(GOLD_LIGHT), False, [p2, p1, p3], 2)
+
+    def _unit_hp_bar(self, s: pygame.Surface, u, width: int, y_offset: int, color=None) -> None:
+        cx, cy = self._P(u.x, u.y)
+        r = int(u.radius * WORLD_SCALE)
+        bar = pygame.Rect(cx - width // 2, cy - r - y_offset, width, 6)
+        ratio = max(0.0, min(1.0, u.hp / max(1.0, u.max_hp)))
+        self._draw_bar(s, bar, ratio, color if color is not None else (BLUE if u.team == 0 else RED if u.team == 1 else GOLD))
+        sh = u.alive_shield(self.game.time) if self.game is not None else 0.0
+        if sh > 0:
+            sh_bar = pygame.Rect(bar.x, bar.y - 5, max(2, int(bar.w * min(1.0, sh / max(1.0, u.max_hp)))), 3)
+            pygame.draw.rect(s, rgb("#D7F3FF"), sh_bar, border_radius=2)
+
+    def _draw_minion(self, s: pygame.Surface, u) -> None:
+        cx, cy = self._P(u.x, u.y)
+        r = max(4, int(u.radius * WORLD_SCALE))
+        col = rgb("#70B9FF" if u.team == 0 else "#FF8C82")
+        pygame.draw.circle(s, rgb("#09151D"), (cx + 1, cy + 2), r + 2)
+        pygame.draw.circle(s, col, (cx, cy), r)
+        pygame.draw.circle(s, (255, 255, 255), (cx, cy), 2)
+        if u.hp < u.max_hp:
+            self._unit_hp_bar(s, u, max(18, r * 3), 8)
+
+    def _draw_tower(self, s: pygame.Surface, u) -> None:
+        cx, cy = self._P(u.x, u.y)
+        col = rgb(BLUE if u.team == 0 else RED)
+        dark = rgb(BLUE_DARK if u.team == 0 else RED_DARK)
+        body = pygame.Rect(cx - 18, cy - 22, 36, 44)
+        pygame.draw.rect(s, rgb("#0A1720"), body.inflate(8, 8), border_radius=8)
+        pygame.draw.rect(s, dark, body, border_radius=5)
+        pygame.draw.rect(s, col, body, 3, border_radius=5)
+        for dx in (-13, 0, 13):
+            notch = pygame.Rect(cx + dx - 5, cy - 32, 10, 12)
+            pygame.draw.rect(s, col, notch, border_radius=2)
+        pygame.draw.circle(s, (245, 250, 255), (cx, cy - 4), 5)
+        self._unit_hp_bar(s, u, 50, 43, col)
+
+    def _draw_core(self, s: pygame.Surface, g: Game, u=None) -> None:
+        if u is None:
+            return
+        cx, cy = self._P(u.x, u.y)
+        col = rgb(BLUE if u.team == 0 else RED)
+        dark = rgb(BLUE_DARK if u.team == 0 else RED_DARK)
+        is_open = g.core_open(u.team)
+        r = 29
+        # halo
+        for rr, alpha in ((r + 13, 28), (r + 6, 45)):
+            pygame.draw.circle(s, (*col[:3], alpha) if False else col, (cx, cy), rr, 2)
+        diamond = [(cx, cy - r), (cx + r, cy), (cx, cy + r), (cx - r, cy)]
+        pygame.draw.polygon(s, rgb("#09151D"), [(x + 3, y + 4) for x, y in diamond])
+        pygame.draw.polygon(s, dark if not is_open else col, diamond)
+        pygame.draw.lines(s, rgb("#F4FBFF"), True, diamond, 3)
+        pygame.draw.circle(s, rgb("#FFF3C4"), (cx, cy), 6)
+        if not is_open:
+            # shield arcs
+            for k in range(4):
+                a = math.radians(20 + k * 90)
+                pygame.draw.arc(s, rgb("#A9D8F1"), (cx - r - 13, cy - r - 13, (r + 13) * 2, (r + 13) * 2), a, a + math.radians(40), 3)
+        self._unit_hp_bar(s, u, 70, 36, col)
+        self._draw_text(s, "核心", 13, "#E9F5FF", (cx, cy + r + 20), True, "center")
+
+    def _draw_camp(self, s: pygame.Surface, u) -> None:
+        cx, cy = self._P(u.x, u.y)
+        for dx, dy, rr in ((-13, 5, 6), (0, -5, 8), (13, 5, 6)):
+            pygame.draw.circle(s, rgb("#173B2C"), (cx + dx + 2, cy + dy + 3), rr + 2)
+            pygame.draw.circle(s, rgb("#7CCE8D"), (cx + dx, cy + dy), rr)
+            pygame.draw.circle(s, rgb("#DDF7DF"), (cx + dx, cy + dy), 2)
+        self._unit_hp_bar(s, u, 42, 26, GREEN)
+
+    def _draw_boss(self, s: pygame.Surface, u) -> None:
+        cx, cy = self._P(u.x, u.y)
+        r = 27
+        diamond = [(cx, cy - r), (cx + r, cy), (cx, cy + r), (cx - r, cy)]
+        pygame.draw.polygon(s, rgb("#20150B"), [(x + 4, y + 5) for x, y in diamond])
+        pygame.draw.polygon(s, rgb("#D9A23D"), diamond)
+        pygame.draw.lines(s, rgb("#FFF0B5"), True, diamond, 3)
+        pygame.draw.circle(s, rgb("#FFF8D4"), (cx, cy), 7)
+        self._unit_hp_bar(s, u, 80, 38, GOLD)
+        self._draw_text(s, "中央 Boss", 16, GOLD_LIGHT, (cx, cy - r - 32), True, "center")
+
+    def _draw_hero(self, s: pygame.Surface, g: Game, h) -> None:
+        cx, cy = self._P(h.x, h.y)
+        team_col = rgb(BLUE if h.team == 0 else RED)
+        r = 17
+        # silhouette shadow
+        pygame.draw.ellipse(s, rgb("#06121A"), (cx - 23, cy + 11, 46, 16))
+        # Current-target selection for the human's basic attack uses GOLD.
+        ring = team_col
+        if g.human is h:
+            ring = rgb(GOLD_LIGHT)
+        pygame.draw.circle(s, rgb("#07131B"), (cx + 2, cy + 3), r + 5)
+        pygame.draw.circle(s, ring, (cx, cy), r + 4)
+        self._hero_emblem(s, cx, cy, r, h.key, ring=ring)
+        # player marker
+        if g.human is h:
+            pygame.draw.polygon(s, rgb(GOLD_LIGHT), [(cx, cy - r - 17), (cx - 7, cy - r - 27), (cx + 7, cy - r - 27)])
+        # root/silence marker
+        if h.root_until > g.time:
+            pygame.draw.arc(s, rgb("#D6C8A3"), (cx - r - 9, cy - r - 9, (r + 9) * 2, (r + 9) * 2), 0, math.pi * 2, 2)
+        if h.silence_until > g.time:
+            self._draw_text(s, "×", 18, "#BCD8EA", (cx + r + 10, cy - r - 8), True, "center")
+        # HP + shield + level
+        hp_rect = pygame.Rect(cx - 27, cy - r - 20, 54, 6)
+        self._draw_bar(s, hp_rect, h.hp / max(1.0, h.max_hp), team_col)
+        sh = h.alive_shield(g.time)
+        if sh > 0:
+            pygame.draw.rect(s, rgb("#D7F3FF"), pygame.Rect(hp_rect.x, hp_rect.y - 4, max(2, int(hp_rect.w * min(1.0, sh / h.max_hp))), 3), border_radius=2)
+        self._draw_text(s, f"{h.name} Lv{h.level}", 14, "#EAF4FA" if h.team == 0 else "#FFE4DE", (cx, cy - r - 35), True, "center")
+        # mirror marker
+        if h.mirror_until > g.time and h.mirror_pos is not None:
+            mx, my = self._P(*h.mirror_pos)
+            pygame.draw.circle(s, rgb("#9DD8EF"), (mx, my), 13, 2)
+            pygame.draw.circle(s, rgb("#DFF8FF"), (mx, my), 4)
+        # revive timer
+        if not h.alive and h.respawn_at > g.time:
+            pass
+
+    def _draw_beams_and_fx(self, s: pygame.Surface, g: Game) -> None:
+        overlay = pygame.Surface((CANVAS_W, CANVAS_H), pygame.SRCALPHA)
+        for b in g.beams:
+            a = max(0.0, min(1.0, b.ttl / 0.12))
+            ax, ay = self._P(b.x1, b.y1)
+            bx, by = self._P(b.x2, b.y2)
+            pygame.draw.line(overlay, (*b.color, int(170 * a)), (ax, ay), (bx, by), 2)
+        for f in g.fx:
+            cx, cy = self._P(f.x, f.y)
+            a = max(0.0, min(1.0, f.ttl / max(0.01, f.max_ttl)))
+            rr = int(f.radius * WORLD_SCALE * (0.7 + 0.3 * (1 - a)))
+            pygame.draw.circle(overlay, (*f.color, int(160 * a)), (cx, cy), max(4, rr), 2)
+            if f.text:
+                self._draw_alpha_text(overlay, f.text, 17, (*f.color, int(255 * a)), (cx, cy - rr - 10), True, "center")
+        s.blit(overlay, (0, 0))
+
+    def _draw_hud(self, s: pygame.Surface, g: Game) -> None:
+        # Top bar
+        pygame.draw.rect(s, rgb("#0A1620"), pygame.Rect(0, 0, CANVAS_W, 46))
+        pygame.draw.line(s, rgb("#36566A"), (0, 46), (CANVAS_W, 46), 2)
+        # timer and boss status
+        remain = max(0.0, MATCH_DURATION - g.time)
+        mm, ss = int(remain // 60), int(remain % 60)
+        self._draw_text(s, f"{mm:02d}:{ss:02d}", 27, "#F6F7EA", (CANVAS_W // 2, 17), True, "center")
+        if g.boss is not None and g.boss.alive:
+            boss_text = f"Boss 已出现 · HP {int(g.boss.hp)}"
+        else:
+            next_time = next((t for t in BOSS_SPAWN_TIMES if t > g.time), None)
+            if next_time is None:
+                boss_text = "Boss 已全部结束"
+            else:
+                b = int(next_time - g.time)
+                boss_text = f"Boss {b // 60}:{b % 60:02d} 后出现"
+        self._draw_text(s, boss_text, 13, GOLD_LIGHT if g.boss and g.boss.alive else MUTED, (CANVAS_W // 2, 35), False, "center")
+        # Left and right team blocks
+        for team, sign in ((0, -1), (1, 1)):
+            core = g.cores[team]
+            base_x = 12 if team == 0 else CANVAS_W - 12 - 260
+            col = BLUE if team == 0 else RED
+            self._draw_text(s, "蓝方" if team == 0 else "红方", 18, col, (base_x, 4), True)
+            self._draw_text(s, f"核心 {int(round(core.hp_ratio() * 100))}%", 14, MUTED, (base_x + 244, 6), False, "topright")
+            bar = pygame.Rect(base_x, 23, 242, 8)
+            self._draw_bar(s, bar, core.hp_ratio(), col)
+            # two tower pips
+            for j, lane in enumerate(("top", "bottom")):
+                tower = g.towers[team][lane]
+                px = base_x + j * 124
+                txt = f"{'上' if lane == 'top' else '下'}塔 {'✓' if tower.alive else '×'}"
+                self._draw_text(s, txt, 13, "#D7E8F2" if tower.alive else "#6B8494", (px, 33), False)
+                self._draw_bar(s, pygame.Rect(px + 45, 35, 58, 4), tower.hp_ratio() if tower.alive else 0.0, col)
+        # Bottom bar
+        bottom = pygame.Rect(0, 646, CANVAS_W, 74)
+        pygame.draw.rect(s, rgb("#0A1620"), bottom)
+        pygame.draw.line(s, rgb("#36566A"), (0, 646), (CANVAS_W, 646), 2)
+        h = g.human
+        if h is None:
+            return
+        # Hero panel
+        self._hero_emblem(s, 47, 684, 25, h.key)
+        self._draw_text(s, f"{h.name} · {h.title}", 21, TEXT, (82, 651), True)
+        self._draw_text(s, f"Lv.{h.level}   K/D {h.kills}/{h.deaths}", 14, MUTED, (82, 681), False)
+        self._draw_bar(s, pygame.Rect(196, 683, 116, 8), h.hp / max(1.0, h.max_hp), BLUE if h.team == 0 else RED)
+        xp_ratio = 0.0 if h.level >= MAX_LEVEL else h.xp / max(1.0, h.xp_next())
+        self._draw_bar(s, pygame.Rect(82, 702, 240, 4), xp_ratio, GOLD)
+        # abilities
+        skills = h.skills() if h.alive else [{"name": "倒下", "cooldown": 0, "rank": 0} for _ in range(3)]
+        labels = ["普攻", skills[0]["name"], skills[1]["name"], skills[2]["name"]]
+        for i in range(4):
+            cx = 368 + i * 66
+            cy = 682
+            ready = (i == 0 or h.skill_cd[i - 1] <= 0) and not (i > 0 and h.silence_until > g.time)
+            ring = rgb("#8AD5FF" if h.team == 0 else "#FFAAA0") if ready else rgb("#365568")
+            pygame.draw.circle(s, rgb("#0B1923"), (cx, cy), 29)
+            pygame.draw.circle(s, ring, (cx, cy), 29, 3)
+            self._draw_text(s, KEY_HINT[i], 13, GOLD_LIGHT if ready else "#7E97A7", (cx - 23, cy - 25), True)
+            if i > 0 and h.skill_cd[i - 1] > 0:
+                self._draw_text(s, f"{h.skill_cd[i - 1]:.1f}", 22, "#C8DDE9", (cx, cy - 4), True, "center")
+                self._draw_text(s, labels[i], 11, MUTED, (cx, cy + 17), False, "center")
+            elif i == 0:
+                self._draw_text(s, "攻击", 20, TEXT, (cx, cy - 4), True, "center")
+                self._draw_text(s, "自动索敌", 10, MUTED, (cx, cy + 17), False, "center")
+            else:
+                self._draw_text(s, labels[i], 18, TEXT, (cx, cy - 4), True, "center")
+                self._draw_text(s, "技 能", 10, MUTED, (cx, cy + 17), False, "center")
+                rank = h.skill_ranks[i - 1]
+                for j in range(3):
+                    pip_col = rgb(GOLD) if j < rank else rgb("#3B5668")
+                    pygame.draw.circle(s, pip_col, (cx - 9 + j * 9, cy + 32), 2)
+        # upgrade points / respawn
+        if not h.alive:
+            wait = max(0.0, h.respawn_at - g.time)
+            self._draw_text(s, f"重生 {wait:.1f}s", 15, "#FFB3AA", (322, 654), True, "topright")
+        elif h.upgrade_points > 0:
+            self._draw_text(s, f"升级点 {h.upgrade_points}", 14, GOLD_LIGHT, (322, 654), True, "topright")
+        # Logs (right side)
+        logs = g.log[-2:]
+        y = 657
+        for entry in logs:
+            line = _clip_text(entry.text, self.F(15), 320)
+            self._draw_text(s, line, 15, MUTED if entry is not logs[-1] else "#C6DAE7", (634, y), False)
+            y += 23
+        self._draw_text(s, "索敌：最大生命值 · START 暂停", 12, "#7F9AAA", (944, 706), False, "midright")
+
+    def _draw_pause_overlay(self) -> None:
+        s = self.canvas
+        shade = pygame.Surface((CANVAS_W, CANVAS_H), pygame.SRCALPHA)
+        shade.fill((3, 9, 14, 222))
+        s.blit(shade, (0, 0))
+        panel = pygame.Rect(190, 168, 580, 384)
+        self._panel(s, panel, fill="#0B1B26", outline=LINE_BRIGHT, radius=24, width=2)
+        self._draw_text(s, "已暂停", 46, GOLD_LIGHT, (CANVAS_W // 2, 218), True, "center")
+        self._draw_text(s, "对局已冻结。继续游戏，或者结束这局回到标题。", 19, MUTED, (CANVAS_W // 2, 278), False, "center")
+        labels = ["继续游戏", "返回标题"]
+        for i, (rect, label) in enumerate(zip(self._pause_button_rects(), labels)):
+            selected = i == self.pause_selected
+            self._panel(
+                s, rect, fill="#1A3140" if selected else PANEL,
+                outline=GOLD if selected else LINE_BRIGHT, radius=14, width=3 if selected else 2,
+            )
+            self._draw_text(s, label, 26, GOLD_LIGHT if selected else TEXT, rect.center, True, "center")
+        self._draw_text(s, "方向键选择 · A 确认 · START 或 B 直接继续", 17, MUTED, (CANVAS_W // 2, 514), False, "center")
+
+    def _draw_upgrade_overlay(self) -> None:
+        s = self.canvas
+        g = self.game
+        assert g is not None and g.human is not None and self.upgrade_options is not None
+        h = g.human
+        shade = pygame.Surface((CANVAS_W, CANVAS_H), pygame.SRCALPHA)
+        shade.fill((3, 9, 14, 232))
+        s.blit(shade, (0, 0))
+        # Clean header / footer strips so the paused battlefield never becomes
+        # visual noise behind the menu text.
+        pygame.draw.rect(s, rgb("#08121B"), pygame.Rect(0, 0, CANVAS_W, 127))
+        pygame.draw.line(s, rgb("#36566A"), (0, 127), (CANVAS_W, 127), 2)
+        pygame.draw.rect(s, rgb("#08121B"), pygame.Rect(0, 638, CANVAS_W, 82))
+        pygame.draw.line(s, rgb("#36566A"), (0, 638), (CANVAS_W, 638), 2)
+        self._draw_text(s, "技能升级", 42, GOLD_LIGHT, (CANVAS_W // 2, 38), True, "center")
+        self._draw_text(s, f"{h.name} · 剩余 {h.upgrade_points} 个升级点 · 游戏暂停中", 20, MUTED, (CANVAS_W // 2, 88), False, "center")
+        self._draw_text(s, "方向键选择 · A 确认 · 点击卡片也可选择", 16, MUTED, (CANVAS_W // 2, 116), False, "center")
+        opts = self.upgrade_options
+        rects = self._upgrade_card_rects()
+        for i, (opt, rect) in enumerate(zip(opts, rects)):
+            selected = i == self.upgrade_selected
+            fill = "#1A3140" if selected else PANEL
+            edge = GOLD if selected else LINE_BRIGHT
+            self._panel(s, rect, fill=fill, outline=edge, radius=14, width=3 if selected else 2)
+            tier = opt["tier"] + 1
+            tag = "质变" if opt["transforms"] else "升级"
+            self._draw_text(s, f"{opt['skill_name']} · 第{tier}次{tag}", 18, GOLD_LIGHT if opt["transforms"] else MUTED, (rect.x + 16, rect.y + 12), True)
+            self._draw_text(s, opt["name"], 30, TEXT, (rect.x + 16, rect.y + 42), True)
+            for li, line in enumerate(_wrap_text(opt["desc"], self.F(15), rect.w - 26, 2)):
+                self._draw_text(s, line, 15, "#BFD6E3", (rect.x + 16, rect.y + 84 + li * 20), False)
+        # A reminder of the tier ladder.
+        self._draw_text(s, "每个技能最多 3 次升级，第三次为质变；每个技能全部升满共需 9 点。", 16, MUTED, (CANVAS_W // 2, 672), False, "center")
+        self._draw_text(s, "每次升级二选一 · 升级不会改变最大生命值 · 最大生命值决定自动索敌顺序", 15, "#7E9BAC", (CANVAS_W // 2, 697), False, "center")
+
+    def _draw_result(self) -> None:
+        s = self.canvas
+        g = self.game
+        assert g is not None
+        shade = pygame.Surface((CANVAS_W, CANVAS_H), pygame.SRCALPHA)
+        shade.fill((3, 9, 14, 214))
+        s.blit(shade, (0, 0))
+        if g.winner is None:
+            title = "平局"
+            color = MUTED
+            sub = "双方核心与门塔状态相同"
+        else:
+            title = "蓝方胜利" if g.winner == 0 else "红方胜利"
+            color = BLUE if g.winner == 0 else RED
+            if g.reason == "core":
+                sub = "击破敌方核心"
+            else:
+                sub = "15:00 时间到：核心耐久 → 两座门塔总耐久"
+        self._draw_text(s, title, 64, color, (CANVAS_W // 2, 180), True, "center")
+        self._draw_text(s, sub, 22, TEXT, (CANVAS_W // 2, 244), False, "center")
+        # Summary cards
+        for team, x in ((0, 120), (1, 516)):
+            card = pygame.Rect(x, 300, 324, 212)
+            self._panel(s, card, fill="#0E1C26", outline=COLOR_FOR_TEAM[team], radius=16, width=2)
+            self._draw_text(s, "蓝方" if team == 0 else "红方", 24, COLOR_FOR_TEAM[team], (card.x + 18, card.y + 14), True)
+            core = g.cores[team]
+            self._draw_text(s, f"核心耐久 {int(round(core.hp_ratio() * 100))}%", 19, TEXT, (card.x + 18, card.y + 54), False)
+            self._draw_bar(s, pygame.Rect(card.x + 18, card.y + 84, 288, 10), core.hp_ratio(), COLOR_FOR_TEAM[team])
+            towers = g.towers[team]
+            for j, lane in enumerate(("top", "bottom")):
+                tw = towers[lane]
+                yy = card.y + 110 + j * 28
+                self._draw_text(s, f"{'上' if lane == 'top' else '下'}塔", 16, MUTED, (card.x + 18, yy), False)
+                self._draw_bar(s, pygame.Rect(card.x + 66, yy + 6, 140, 8), tw.hp_ratio() if tw.alive else 0.0, COLOR_FOR_TEAM[team])
+                self._draw_text(s, "存活" if tw.alive else "已毁", 14, TEXT if tw.alive else "#6E8798", (card.x + 218, yy), False)
+        # buttons
+        btn1 = pygame.Rect(286, 560, 186, 52)
+        btn2 = pygame.Rect(488, 560, 186, 52)
+        pygame.draw.rect(s, rgb("#08121B"), pygame.Rect(0, 634, CANVAS_W, 86))
+        pygame.draw.line(s, rgb("#36566A"), (0, 634), (CANVAS_W, 634), 2)
+        self._panel(s, btn1, fill="#173548", outline=GOLD, radius=14, width=2)
+        self._panel(s, btn2, fill="#142530", outline=LINE_BRIGHT, radius=14, width=2)
+        self._draw_text(s, "再来一局  A", 21, GOLD_LIGHT, btn1.center, True, "center")
+        self._draw_text(s, "返回标题  B", 21, TEXT, btn2.center, True, "center")
+        self._draw_text(s, f"对局时间 {g.time:04.1f}s · 本原型所有敌人和队友都是机器人", 15, MUTED, (CANVAS_W // 2, 650), False, "center")
+
+    # ------------------------------------------------------------ presentation
+    def present(self) -> None:
+        win_w, win_h = self.window.get_size()
+        scale = min(win_w / CANVAS_W, win_h / CANVAS_H)
+        w, h = max(1, int(CANVAS_W * scale)), max(1, int(CANVAS_H * scale))
+        x, y = (win_w - w) // 2, (win_h - h) // 2
+        self.view_rect = pygame.Rect(x, y, w, h)
+        self.window.fill(rgb("#03080C"))
+        if (w, h) == (CANVAS_W, CANVAS_H):
+            self.window.blit(self.canvas, (x, y))
+        else:
+            self.window.blit(pygame.transform.smoothscale(self.canvas, (w, h)), (x, y))
+        pygame.display.flip()
+
+    def _handle_pygame_event(self, event) -> None:
+        if event.type == pygame.QUIT:
+            self.running = False
+        elif event.type == pygame.VIDEORESIZE:
+            if not self.fullscreen:
+                self.window = pygame.display.set_mode((max(480, event.w), max(360, event.h)), pygame.RESIZABLE)
+        elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+            if self.view_rect.w > 0 and self.view_rect.h > 0:
+                mx, my = event.pos
+                if self.view_rect.collidepoint(mx, my):
+                    self.pending_click = (
+                        (mx - self.view_rect.x) / self.view_rect.w * CANVAS_W,
+                        (my - self.view_rect.y) / self.view_rect.h * CANVAS_H,
+                    )
+        elif event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
+            if self.scene == "title":
+                self.running = False
+            elif self.scene == "draft":
+                self.scene = "title"
+            elif self.scene == "choose":
+                self.scene = "title"
+
+    def run(self) -> int:
+        while self.running:
+            dt = min(self.clock.tick(60) / 1000.0, 0.06)
+            for event in pygame.event.get():
+                self._handle_pygame_event(event)
+            inp = self.poll_input(dt)
+            self.handle_input(inp, dt)
+            self.draw()
+            self.present()
+        pygame.quit()
+        return 0
+
+
+COLOR_FOR_TEAM = {0: rgb(BLUE), 1: rgb(RED)}
+
 
 def run() -> int:
-    pygame.init()
-    screen = pygame.display.set_mode((960, 720))
-    pygame.display.set_caption("弦庭")
-    clock = pygame.time.Clock()
-    font = pygame.font.Font(None, 56)
-    running = True
-    while running:
-        for event in pygame.event.get():
-            if event.type == pygame.QUIT or (
-                event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE
-            ):
-                running = False
-        screen.fill("#0B1721")
-        text = font.render("弦庭", True, "#EAF4FA")
-        screen.blit(text, text.get_rect(center=(480, 340)))
-        pygame.display.flip()
-        clock.tick(60)
-    pygame.quit()
-    return 0
-
+    app = App()
+    return app.run()

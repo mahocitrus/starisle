@@ -4,6 +4,12 @@
 
 当前版本：**v0.1 可玩原型**。目标是把已确定的核心效果跑通：双线旋转对称地图、中央野区与 Boss、门塔与核心、个人经验与三点技能升级、十名英雄的基础技能和简单机器人。
 
+## 首版发布路线
+
+已选定的首次发布路线是 **GitHub**（2026-12-25 用户确认）：私有仓库 `mahocitrus/xianting`，通过仓库内的 [Store CI 工作流](.github/workflows/store-ci.yml) 发布。推送到 `main` 会发布开发版；在 `main` 的历史提交上推送 `v0.1.0` 标签会发布稳定版。仓库是私有的，首次发布前需要仓库所有者给 Gizlet GitHub App 授权该仓库。
+
+当前提交已经通过项目检查和本地打包；发布状态以 GitHub Actions 和 Gizlet Store 的实际验证结果为准。
+
 ## 已确定的设计目标
 
 - 3v3；15:00 硬上限。
@@ -28,9 +34,10 @@
 ## 运行环境
 
 - Python 3.11 或以上。
-- pygame-ce 2.5.8。
+- pygame-ce 2.5.8（Gizlet OS 的 `github.com/gizlet/runtime-python` 共享运行时为 CPython 3.11.18）。
 - 本机：`.venv/Scripts/python.exe scripts/dev.py run`（Windows）。
 - Gizlet OS：使用 `github.com/gizlet/runtime-python` 共享运行时；无浏览器包，因为该运行时只面向 Gizlet OS。
+- 重新生成 Store 插画/封面需要 Pillow 13（仅构建时使用；运行时不需要）。
 
 ## 开发命令
 
@@ -55,13 +62,24 @@
 
 | Gizlet 控制 | 键盘默认 | 作用 |
 |---|---|---|
-| D-pad | 方向键 / WASD | 移动；菜单选择 |
+| D-pad / 左摇杆 | 方向键 / WASD | 移动；菜单选择 |
 | A | 空格 / K | 确认；普攻 |
 | B | J | 返回；技能 1 |
 | X | I | 技能 2 |
 | Y | U | 技能 3 |
+| Start | Esc / P | 暂停／继续；暂停时可选择返回标题 |
 
 手柄使用同一逻辑映射；`GIZLET_SWAP_AB=1` 时 A/B 交换。技能不需要方向输入，均由最大生命值索敌自动选择目标。
+
+## 验证
+
+```powershell
+.\.venv\Scripts\python.exe scripts\dev.py test
+.\.venv\Scripts\python.exe scripts\dev.py check
+.\.venv\Scripts\python.exe scripts\dev.py package
+```
+
+`test` 当前包含 34 个测试：BP 顺序、最大生命值索敌与平手规则、双塔保护核心、15:00 结算、经验与升级、Boss 替换/加点、野点重生、全部 30 个基础技能、玩家输入路径、整场机器人对局和多个无显示器 UI 流程。`capture_store.py` 用实际渲染器生成 1024×768 的 Store 截图。
 
 ## 目录
 
@@ -69,11 +87,10 @@
 - `src/`：模拟、英雄数据、机器人、界面和渲染。
 - `assets/fonts/`：随包分发的 Noto Sans SC 字体及 OFL 许可证。
 - `scripts/`：开发、打包和关卡数据工具。
+- `store/`：Gizlet Store 上架文字与图片。
 - `tests/`：无显示器自动化测试。
 - `design/`：已确认的设计稿与地图蓝图。
-- `store/`：Gizlet Store 上架文字与图片。
 
 ## 许可
 
 项目代码使用 MIT License，见 [LICENSE](LICENSE)。随包字体为 Noto Sans SC，使用 SIL Open Font License 1.1，见 [assets/fonts/OFL.txt](assets/fonts/OFL.txt)。其余图形由项目自身绘制；详见之后补充的 [ASSETS.md](ASSETS.md)。
-
