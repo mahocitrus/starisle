@@ -1,7 +1,7 @@
 use crate::math::Vec2;
 
 pub const WORLD_W: f32 = 2400.0;
-pub const WORLD_H: f32 = 1500.0;
+pub const WORLD_H: f32 = 1440.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Team {
@@ -46,6 +46,14 @@ impl WallRect {
         Self { x, y, w, h }
     }
 
+    pub fn intersects_circle(&self, pos: Vec2, radius: f32) -> bool {
+        let closest_x = pos.x.clamp(self.x, self.x + self.w);
+        let closest_y = pos.y.clamp(self.y, self.y + self.h);
+        let dx = pos.x - closest_x;
+        let dy = pos.y - closest_y;
+        dx * dx + dy * dy < radius * radius
+    }
+
     pub fn push_circle_out(&self, pos: Vec2, radius: f32) -> (Vec2, bool) {
         let closest_x = pos.x.clamp(self.x, self.x + self.w);
         let closest_y = pos.y.clamp(self.y, self.y + self.h);
@@ -84,7 +92,7 @@ impl WallRect {
     }
 }
 
-/// Twin-lane + central jungle layout matching the v3 twin-lanes map design.
+/// Twin-lane + oval central jungle layout matching the v3 rotational-symmetry blueprint.
 #[derive(Debug, Clone)]
 pub struct MapLayout {
     pub width: f32,
@@ -94,19 +102,23 @@ pub struct MapLayout {
 
 impl Default for MapLayout {
     fn default() -> Self {
-        // Four symmetric jungle dividers separating top lane, bottom lane, and central jungle/boss pit.
+        // 180-degree rotationally symmetric rock barriers around center (1200, 720):
+        // - Top & bottom center dividers separate twin lanes from the central oval jungle,
+        //   leaving 4 wide jungle-to-lane corridors at x ~= 855 and x ~= 1545.
+        // - Left & right sanctuary cliffs separate each base courtyard from the central jungle,
+        //   channeling movement naturally along the diagonal top/bottom lanes.
         let walls = vec![
-            // Upper-left & lower-left lane/jungle dividers
-            WallRect::new(660.0, 340.0, 290.0, 72.0),
-            WallRect::new(660.0, 1088.0, 290.0, 72.0),
-            // Upper-right & lower-right lane/jungle dividers
-            WallRect::new(1450.0, 340.0, 290.0, 72.0),
-            WallRect::new(1450.0, 1088.0, 290.0, 72.0),
-            // Central boss pit side pillars (leave clear top/bottom/left/right approaches)
-            WallRect::new(1050.0, 560.0, 52.0, 120.0),
-            WallRect::new(1298.0, 560.0, 52.0, 120.0),
-            WallRect::new(1050.0, 820.0, 52.0, 120.0),
-            WallRect::new(1298.0, 820.0, 52.0, 120.0),
+            // Top & bottom central jungle dividers
+            WallRect::new(965.0, 310.0, 470.0, 58.0),
+            WallRect::new(965.0, 1072.0, 470.0, 58.0),
+            // Left sanctuary chevron cliff (Blue side)
+            WallRect::new(505.0, 625.0, 175.0, 190.0),
+            WallRect::new(615.0, 535.0, 135.0, 95.0),
+            WallRect::new(615.0, 810.0, 135.0, 95.0),
+            // Right sanctuary chevron cliff (Red side, exact 180-deg mirror)
+            WallRect::new(1720.0, 625.0, 175.0, 190.0),
+            WallRect::new(1650.0, 535.0, 135.0, 95.0),
+            WallRect::new(1650.0, 810.0, 135.0, 95.0),
         ];
 
         Self {
@@ -118,28 +130,43 @@ impl Default for MapLayout {
 }
 
 impl MapLayout {
+    /// Clockwise vertices of the playable octagonal twin-lane arena (single source of truth for
+    /// both collision clamping and 2.5D terrain/minimap rendering).
+    pub fn arena_polygon(&self) -> [Vec2; 8] {
+        [
+            Vec2::new(80.0, 555.0),
+            Vec2::new(665.0, 115.0),
+            Vec2::new(1735.0, 115.0),
+            Vec2::new(2320.0, 555.0),
+            Vec2::new(2320.0, 885.0),
+            Vec2::new(1735.0, 1325.0),
+            Vec2::new(665.0, 1325.0),
+            Vec2::new(80.0, 885.0),
+        ]
+    }
+
     pub fn fountain_pos(&self, team: Team) -> Vec2 {
         match team {
-            Team::Blue => Vec2::new(120.0, self.height * 0.5),
-            Team::Red => Vec2::new(self.width - 120.0, self.height * 0.5),
+            Team::Blue => Vec2::new(150.0, self.height * 0.5),
+            Team::Red => Vec2::new(self.width - 150.0, self.height * 0.5),
         }
     }
 
     pub fn core_pos(&self, team: Team) -> Vec2 {
         match team {
-            Team::Blue => Vec2::new(260.0, self.height * 0.5),
-            Team::Red => Vec2::new(self.width - 260.0, self.height * 0.5),
+            Team::Blue => Vec2::new(305.0, self.height * 0.5),
+            Team::Red => Vec2::new(self.width - 305.0, self.height * 0.5),
         }
     }
 
     pub fn gate_tower_pos(&self, team: Team, lane: Lane) -> Vec2 {
         let x = match team {
-            Team::Blue => 540.0,
-            Team::Red => self.width - 540.0,
+            Team::Blue => 640.0,
+            Team::Red => self.width - 640.0,
         };
         let y = match lane {
-            Lane::Top => 240.0,
-            Lane::Bottom => self.height - 240.0,
+            Lane::Top => 315.0,
+            Lane::Bottom => self.height - 315.0,
         };
         Vec2::new(x, y)
     }
@@ -147,21 +174,22 @@ impl MapLayout {
     pub fn hero_spawn_pos(&self, team: Team, slot: usize) -> Vec2 {
         let base = self.fountain_pos(team);
         let dx = match team {
-            Team::Blue => 65.0,
-            Team::Red => -65.0,
+            Team::Blue => 68.0,
+            Team::Red => -68.0,
         };
         let dy = match slot {
-            0 => -75.0,
+            0 => -72.0,
             1 => 0.0,
-            _ => 75.0,
+            _ => 72.0,
         };
         Vec2::new(base.x + dx, base.y + dy)
     }
 
+    /// 180-degree rotationally symmetric jungle camps (Camp A upper-left, Camp B lower-right).
     pub fn camp_positions(&self) -> [Vec2; 2] {
         [
-            Vec2::new(self.width * 0.5, 470.0),
-            Vec2::new(self.width * 0.5, self.height - 470.0),
+            Vec2::new(945.0, 575.0),
+            Vec2::new(self.width - 945.0, self.height - 575.0),
         ]
     }
 
@@ -169,38 +197,83 @@ impl MapLayout {
         Vec2::new(self.width * 0.5, self.height * 0.5)
     }
 
-    pub fn lane_waypoints(&self, team: Team, lane: Lane) -> [Vec2; 4] {
-        let y = match lane {
-            Lane::Top => 210.0,
-            Lane::Bottom => self.height - 210.0,
+    /// Arched twin-lane waypoints matching the v3 blueprint.
+    pub fn lane_waypoints(&self, team: Team, lane: Lane) -> [Vec2; 6] {
+        let (y_gate, y_curve, y_mid) = match lane {
+            Lane::Top => (315.0, 210.0, 195.0),
+            Lane::Bottom => (self.height - 315.0, self.height - 210.0, self.height - 195.0),
         };
         match team {
             Team::Blue => [
-                Vec2::new(540.0, y),
-                Vec2::new(1200.0, y),
-                Vec2::new(self.width - 540.0, y),
+                Vec2::new(640.0, y_gate),
+                Vec2::new(880.0, y_curve),
+                Vec2::new(1200.0, y_mid),
+                Vec2::new(1520.0, y_curve),
+                Vec2::new(self.width - 640.0, y_gate),
                 self.core_pos(Team::Red),
             ],
             Team::Red => [
-                Vec2::new(self.width - 540.0, y),
-                Vec2::new(1200.0, y),
-                Vec2::new(540.0, y),
+                Vec2::new(self.width - 640.0, y_gate),
+                Vec2::new(1520.0, y_curve),
+                Vec2::new(1200.0, y_mid),
+                Vec2::new(880.0, y_curve),
+                Vec2::new(640.0, y_gate),
                 self.core_pos(Team::Blue),
             ],
         }
     }
 
-    pub fn resolve_position(&self, pos: Vec2, radius: f32) -> (Vec2, bool) {
-        let mut p = Vec2::new(
-            pos.x.clamp(radius + 16.0, self.width - radius - 16.0),
-            pos.y.clamp(radius + 16.0, self.height - radius - 16.0),
-        );
-        let mut hit = (p.x - pos.x).abs() > 1e-4 || (p.y - pos.y).abs() > 1e-4;
+    /// Returns true if a circle hits any interior rock wall or leaves the octagonal arena.
+    pub fn hits_wall(&self, pos: Vec2, radius: f32) -> bool {
         for wall in &self.walls {
-            let (next_p, collided) = wall.push_circle_out(p, radius);
-            p = next_p;
-            hit |= collided;
+            if wall.intersects_circle(pos, radius) {
+                return true;
+            }
         }
+        let poly = self.arena_polygon();
+        for i in 0..poly.len() {
+            let a = poly[i];
+            let b = poly[(i + 1) % poly.len()];
+            let edge = b.sub(a);
+            let len = edge.len().max(1e-4);
+            // Inward normal for clockwise polygon in Y-down screen space: (-edge.y, edge.x) / len
+            let inward = Vec2::new(-edge.y / len, edge.x / len);
+            let signed_dist = pos.sub(a).dot(inward);
+            if signed_dist < radius {
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn resolve_position(&self, pos: Vec2, radius: f32) -> (Vec2, bool) {
+        let mut p = pos;
+        let mut hit = false;
+
+        // Clamp against the 8 inward half-planes of the octagonal arena.
+        let poly = self.arena_polygon();
+        for i in 0..poly.len() {
+            let a = poly[i];
+            let b = poly[(i + 1) % poly.len()];
+            let edge = b.sub(a);
+            let len = edge.len().max(1e-4);
+            let inward = Vec2::new(-edge.y / len, edge.x / len);
+            let signed_dist = p.sub(a).dot(inward);
+            if signed_dist < radius {
+                p = p.add(inward.scale(radius - signed_dist));
+                hit = true;
+            }
+        }
+
+        // Push out of interior rock barriers (2 passes handles concave corners cleanly).
+        for _ in 0..2 {
+            for wall in &self.walls {
+                let (next_p, collided) = wall.push_circle_out(p, radius);
+                p = next_p;
+                hit |= collided;
+            }
+        }
+
         (p, hit)
     }
 }

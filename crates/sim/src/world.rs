@@ -36,6 +36,23 @@ pub enum MatchOutcome {
     Draw,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BannerKind {
+    HeroSlain(HeroId),
+    TowerDestroyed,
+    BossSpawned,
+    BossSlain,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum VisualEvent {
+    Damage { pos: Vec2, amount: f32, is_hero: bool, absorbed: bool },
+    Heal { pos: Vec2, amount: f32 },
+    AttackBeam { from: Vec2, to: Vec2, team: Team, is_tower: bool },
+    Explosion { pos: Vec2, radius: f32, team: Team },
+    Banner { kind: BannerKind, team: Team },
+}
+
 #[derive(Debug, Clone)]
 pub struct DashState {
     pub dir: Vec2,
@@ -102,6 +119,7 @@ pub struct HeroEntity {
     pub show_all_ranges: bool,
     pub kills: u16,
     pub deaths: u16,
+    pub hit_flash_ticks: u8,
 }
 
 impl HeroEntity {
@@ -151,6 +169,7 @@ impl HeroEntity {
             show_all_ranges: false,
             kills: 0,
             deaths: 0,
+            hit_flash_ticks: 0,
         }
     }
 
@@ -357,6 +376,7 @@ pub struct SimWorld {
     pub projectiles: Vec<Projectile>,
     pub zones: Vec<GroundZone>,
     pub followups: Vec<PendingFollowup>,
+    pub events: Vec<VisualEvent>,
     pub outcome: MatchOutcome,
 }
 
@@ -487,6 +507,7 @@ impl SimWorld {
             projectiles: Vec::with_capacity(32),
             zones: Vec::with_capacity(24),
             followups: Vec::with_capacity(16),
+            events: Vec::with_capacity(32),
             outcome: MatchOutcome::Ongoing,
         }
     }
@@ -571,6 +592,7 @@ impl SimWorld {
     }
 
     pub fn step(&mut self, commands: &[HeroCommand; 6]) {
+        self.events.clear();
         if self.outcome != MatchOutcome::Ongoing {
             return;
         }
@@ -585,6 +607,10 @@ impl SimWorld {
                 self.boss.alive = true;
                 self.boss.hp = self.boss.max_hp;
                 self.boss.spawn_count += 1;
+                self.events.push(VisualEvent::Banner {
+                    kind: BannerKind::BossSpawned,
+                    team: Team::Blue,
+                });
             }
         }
 
@@ -686,6 +712,7 @@ impl SimWorld {
             let h = &mut self.heroes[i];
             h.show_all_ranges = cmd.show_all_ranges;
             h.attack_cd_ticks = h.attack_cd_ticks.saturating_sub(1);
+            h.hit_flash_ticks = h.hit_flash_ticks.saturating_sub(1);
             h.slow_ticks = h.slow_ticks.saturating_sub(1);
             h.root_ticks = h.root_ticks.saturating_sub(1);
             h.knockup_ticks = h.knockup_ticks.saturating_sub(1);
@@ -772,6 +799,12 @@ impl SimWorld {
             if let Some(t) = target {
                 self.heroes[i].attack_cd_ticks = (spec.attack_cooldown * TICK_RATE as f32) as u16;
                 self.heroes[i].facing = t.pos.sub(self.heroes[i].pos).normalize_or(self.heroes[i].facing);
+                self.events.push(VisualEvent::AttackBeam {
+                    from: self.heroes[i].pos,
+                    to: t.pos,
+                    team: self.heroes[i].team,
+                    is_tower: false,
+                });
                 self.apply_damage(Some(i), t.id, spec.attack_damage);
                 // 磐·震鼓 T1B 蓄鼓: empowered basic attack shockwave.
                 if self.heroes[i].empowered_basic_aoe {
@@ -1541,6 +1574,15 @@ impl SimWorld {
         }
 
         for t in fired {
+            let fx_rad = match t.shape {
+                TelegraphShape::Circle { radius } => radius,
+                TelegraphShape::Fan { radius, .. } => radius * 0.72,
+            };
+            self.events.push(VisualEvent::Explosion {
+                pos: t.origin,
+                radius: fx_rad,
+                team: t.team,
+            });
             let candidates = self.enemy_candidates(t.team);
             let mut hit_any = false;
             let mut first_hero_pos: Option<Vec2> = None;
@@ -1633,6 +1675,10 @@ impl SimWorld {
             let next_pos = self.projectiles[i].pos.add(self.projectiles[i].dir.scale(step_dist));
             self.projectiles[i].pos = next_pos;
             self.projectiles[i].remaining_dist -= step_dist;
+            if self.map.hits_wall(next_pos, self.projectiles[i].radius * 0.55) {
+                self.projectiles.swap_remove(i);
+                continue;
+            }
 
             let owner = self.projectiles[i].owner_hero;
             let team = self.projectiles[i].team;
@@ -1810,6 +1856,12 @@ impl SimWorld {
                 let candidates = self.enemy_candidates(team);
                 if let Some(t) = select_best_target(pos, range, &candidates) {
                     self.towers[ti].attack_cd_ticks = 60;
+                    self.events.push(VisualEvent::AttackBeam {
+                        from: pos,
+                        to: t.pos,
+                        team,
+                        is_tower: true,
+                    });
                     self.apply_damage(None, t.id, 135.0);
                 }
             }
@@ -1827,6 +1879,12 @@ impl SimWorld {
                 let candidates = self.enemy_candidates(team);
                 if let Some(t) = select_best_target(pos, range, &candidates) {
                     self.cores[ci].attack_cd_ticks = 55;
+                    self.events.push(VisualEvent::AttackBeam {
+                        from: pos,
+                        to: t.pos,
+                        team,
+                        is_tower: true,
+                    });
                     self.apply_damage(None, t.id, 155.0);
                 }
             }
@@ -1933,6 +1991,13 @@ impl SimWorld {
                     }
                 }
                 self.heroes[i].hp -= dmg;
+                self.heroes[i].hit_flash_ticks = 6;
+                self.events.push(VisualEvent::Damage {
+                    pos: self.heroes[i].pos,
+                    amount: raw_damage,
+                    is_hero: true,
+                    absorbed: dmg <= 0.1,
+                });
                 if shield_broke && self.heroes[i].shield_break_explode {
                     self.heroes[i].shield_break_explode = false;
                     let pos = self.heroes[i].pos;
@@ -1947,6 +2012,11 @@ impl SimWorld {
                     if let Some(ai) = attacker {
                         self.heroes[ai].kills += 1;
                         let killer_team = self.heroes[ai].team;
+                        let victim_id = self.heroes[i].id;
+                        self.events.push(VisualEvent::Banner {
+                            kind: BannerKind::HeroSlain(victim_id),
+                            team: killer_team,
+                        });
                         for h in &mut self.heroes {
                             if h.team == killer_team {
                                 h.add_xp(140.0);
@@ -1958,6 +2028,12 @@ impl SimWorld {
             TargetId::Minion(i) => {
                 if i < self.minions.len() && self.minions[i].alive {
                     self.minions[i].hp -= raw_damage;
+                    self.events.push(VisualEvent::Damage {
+                        pos: self.minions[i].pos,
+                        amount: raw_damage,
+                        is_hero: false,
+                        absorbed: false,
+                    });
                     if self.minions[i].hp <= 0.0 {
                         self.minions[i].alive = false;
                         if let Some(ai) = attacker {
@@ -1969,6 +2045,12 @@ impl SimWorld {
             TargetId::Camp(i) => {
                 if i < self.camps.len() && self.camps[i].alive {
                     self.camps[i].hp -= raw_damage;
+                    self.events.push(VisualEvent::Damage {
+                        pos: self.camps[i].pos,
+                        amount: raw_damage,
+                        is_hero: false,
+                        absorbed: false,
+                    });
                     if self.camps[i].hp <= 0.0 {
                         self.camps[i].alive = false;
                         self.camps[i].respawn_ticks = 55 * TICK_RATE as u16;
@@ -1981,12 +2063,22 @@ impl SimWorld {
             TargetId::Boss => {
                 if self.boss.alive {
                     self.boss.hp -= raw_damage;
+                    self.events.push(VisualEvent::Damage {
+                        pos: self.boss.pos,
+                        amount: raw_damage,
+                        is_hero: true,
+                        absorbed: false,
+                    });
                     if self.boss.hp <= 0.0 {
                         self.boss.alive = false;
                         self.boss.hp = 0.0;
                         // Central Boss grants +1 skill point to every hero on the killing team!
                         if let Some(ai) = attacker {
                             let killer_team = self.heroes[ai].team;
+                            self.events.push(VisualEvent::Banner {
+                                kind: BannerKind::BossSlain,
+                                team: killer_team,
+                            });
                             for h in &mut self.heroes {
                                 if h.team == killer_team {
                                     h.grant_skill_point();
@@ -2000,9 +2092,20 @@ impl SimWorld {
             TargetId::Tower(i) => {
                 if i < self.towers.len() && self.towers[i].alive {
                     self.towers[i].hp -= raw_damage;
+                    self.events.push(VisualEvent::Damage {
+                        pos: self.towers[i].pos,
+                        amount: raw_damage,
+                        is_hero: false,
+                        absorbed: false,
+                    });
                     if self.towers[i].hp <= 0.0 {
                         self.towers[i].hp = 0.0;
                         self.towers[i].alive = false;
+                        let killer_team = self.towers[i].team.enemy();
+                        self.events.push(VisualEvent::Banner {
+                            kind: BannerKind::TowerDestroyed,
+                            team: killer_team,
+                        });
                         if let Some(ai) = attacker {
                             let killer_team = self.heroes[ai].team;
                             for h in &mut self.heroes {
