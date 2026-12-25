@@ -627,8 +627,8 @@ fn draw_hero_character<T: RaylibDraw>(
         None
     };
     if let Some((txt, col)) = status {
-        let tw = font.measure_text(txt, 13);
-        font.draw_text(txt, (h.pos.x as i32) - tw / 2, (y - h.radius - 33.0) as i32, 13, col);
+        let tw = font.measure_text(txt, 15);
+        font.draw_text(txt, (h.pos.x as i32) - tw / 2, (y - h.radius - 35.0) as i32, 15, col);
     }
 
     let bar_col = if is_player {
@@ -673,9 +673,9 @@ pub fn draw_hp_bar<T: RaylibDraw>(
         m.draw_rectangle(x, yi, (w * shield_ratio.clamp(0.0, 1.0)) as i32, 3, Color::new(240, 250, 255, 235));
     }
     if let Some(lv) = level {
-        m.draw_rectangle(x - 15, yi - 3, 14, 13, Color::new(22, 28, 38, 245));
-        m.draw_rectangle_lines(x - 15, yi - 3, 14, 13, Color::GOLD);
-        m.draw_text(&lv.to_string(), x - 11, yi - 1, 10, Color::RAYWHITE);
+        m.draw_rectangle(x - 18, yi - 4, 17, 15, Color::new(22, 28, 38, 245));
+        m.draw_rectangle_lines(x - 18, yi - 4, 17, 15, Color::GOLD);
+        m.draw_text(&lv.to_string(), x - 13, yi - 2, 12, Color::RAYWHITE);
     }
 }
 

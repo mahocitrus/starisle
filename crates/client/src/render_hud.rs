@@ -25,7 +25,7 @@ pub fn draw_hud(
     font: &UiFont,
     lang: Lang,
 ) {
-    let compact = sw < 680 || sh < 420;
+    let compact = sw < 560 || sh < 360;
     let h = &world.heroes[player_idx];
 
     draw_top_scoreboard(d, world, sw, compact, font, lang);
@@ -35,7 +35,7 @@ pub fn draw_hud(
     // Event Toast Banner
     if vfx.banner_timer > 0.0 && !vfx.banner_text.is_empty() {
         let alpha = (vfx.banner_timer.min(0.6) / 0.6 * 235.0) as u8;
-        let fs = if compact { 13 } else { 17 };
+        let fs = if compact { 14 } else { 18 };
         let tw = font.measure_text(&vfx.banner_text, fs);
         let bw = tw + 28;
         let bh = if compact { 24 } else { 30 };
@@ -125,8 +125,8 @@ pub fn draw_hud(
             1 => &sk_spec.tier2,
             _ => &sk_spec.tier3,
         };
-        let pw = if compact { (sw - 16).min(430) } else { 520 };
-        let ph = if compact { 78 } else { 104 };
+        let pw = if compact { (sw - 16).min(430) } else { (sw - 24).min(600) };
+        let ph = if compact { 82 } else { 116 };
         let px = (sw - pw) / 2;
         let py = deck_top - ph - 8;
         d.draw_rectangle(px, py, pw, ph, Color::new(14, 20, 30, 244));
@@ -143,16 +143,16 @@ pub fn draw_hud(
             Color::LIGHTGRAY
         };
         let half_w = (pw - 26) / 2;
-        let box_y = py + if compact { 21 } else { 27 };
-        let box_h = if compact { 44 } else { 54 };
+        let box_y = py + if compact { 22 } else { 30 };
+        let box_h = if compact { 46 } else { 60 };
         d.draw_rectangle(px + 8, box_y, half_w, box_h, Color::new(24, 34, 48, 228));
         d.draw_rectangle(px + 18 + half_w, box_y, half_w, box_h, Color::new(24, 34, 48, 228));
         d.draw_rectangle_lines(px + 8, box_y, half_w, box_h, left_col);
         d.draw_rectangle_lines(px + 18 + half_w, box_y, half_w, box_h, right_col);
 
-        let title_fs = if compact { 12 } else { 15 };
-        let opt_fs = if compact { 12 } else { 14 };
-        let sub_fs = if compact { 10 } else { 12 };
+        let title_fs = if compact { 13 } else { 17 };
+        let opt_fs = if compact { 13 } else { 16 };
+        let sub_fs = if compact { 11 } else { 14 };
         let title_str = match (tier == 0, lang) {
             (true, Lang::Zh) => format!("解锁「{}」+ 定位属性（实时不暂停）", sk_spec.name_zh),
             (false, Lang::Zh) => format!("升级「{}」-> {}阶（实时不暂停）", sk_spec.name_zh, tier + 1),
@@ -176,30 +176,30 @@ pub fn draw_hud(
             ),
         };
         font.draw_text(&l_name, px + 14, box_y + 4, opt_fs, left_col);
-        font.draw_text(l_sum, px + 14, box_y + if compact { 21 } else { 26 }, sub_fs, Color::RAYWHITE);
+        font.draw_text(l_sum, px + 14, box_y + if compact { 22 } else { 30 }, sub_fs, Color::RAYWHITE);
         font.draw_text(&r_name, px + 24 + half_w, box_y + 4, opt_fs, right_col);
-        font.draw_text(r_sum, px + 24 + half_w, box_y + if compact { 21 } else { 26 }, sub_fs, Color::RAYWHITE);
+        font.draw_text(r_sum, px + 24 + half_w, box_y + if compact { 22 } else { 30 }, sub_fs, Color::RAYWHITE);
 
         if !compact {
             let hint = match lang {
                 Lang::Zh => "十字键左/右选分支，松开确认 | 居中松开取消",
                 Lang::En => "D-pad Left/Right + Release to Confirm | Center = Cancel",
             };
-            let hw = font.measure_text(hint, 12);
-            font.draw_text(hint, px + (pw - hw) / 2, py + 86, 12, Color::GRAY);
+            let hw = font.measure_text(hint, 13);
+            font.draw_text(hint, px + (pw - hw) / 2, py + ph - 20, 13, Color::GRAY);
         }
     }
 
     // Non-Pausing Overlay Menu
     if show_overlay_menu {
-        let mw = if compact { 268 } else { 328 };
-        let mh = if compact { 98 } else { 118 };
+        let mw = if compact { 280 } else { 392 };
+        let mh = if compact { 106 } else { 148 };
         let mx = (sw - mw) / 2;
-        let my = if compact { 48 } else { 64 };
+        let my = if compact { 48 } else { 68 };
         d.draw_rectangle(mx, my, mw, mh, Color::new(12, 16, 24, 238));
         d.draw_rectangle_lines(mx, my, mw, mh, Color::SKYBLUE);
-        let fs = if compact { 12 } else { 14 };
-        let step = if compact { 18 } else { 21 };
+        let fs = if compact { 13 } else { 16 };
+        let step = if compact { 19 } else { 26 };
         match lang {
             Lang::Zh => {
                 font.draw_text("战局菜单（实时不暂停）", mx + 14, my + 8, fs, Color::SKYBLUE);
@@ -281,7 +281,7 @@ fn draw_top_scoreboard(
         }
     };
 
-    let pw = if compact { 184 } else { 256 };
+    let pw = if compact { 184 } else if sw < 800 { 216 } else { 260 };
     let ph = if compact { 24 } else { 32 };
     let px = (sw - pw) / 2;
     let py = 4;
@@ -319,10 +319,10 @@ fn draw_top_scoreboard(
     }
 
     // Boss pill under scoreboard
-    let bfs = if compact { 11 } else { 13 };
+    let bfs = if compact { 12 } else { 14 };
     let btw = font.measure_text(&boss_tag, bfs);
-    let bpw = btw + 14;
-    let bph = if compact { 16 } else { 20 };
+    let bpw = btw + 16;
+    let bph = if compact { 17 } else { 22 };
     let bpx = (sw - bpw) / 2;
     let bpy = py + ph + 2;
     let bcol = if world.boss.alive {
@@ -342,15 +342,15 @@ fn draw_player_badge(
     font: &UiFont,
     lang: Lang,
 ) {
-    let bw = if compact { 152 } else { 222 };
-    let bh = if compact { 48 } else { 64 };
+    let bw = if compact { 156 } else { 198 };
+    let bh = if compact { 50 } else { 64 };
     let bx = 6;
     let by = 4;
 
-    d.draw_rectangle(bx, by, bw, bh, Color::new(14, 20, 28, 220));
-    d.draw_rectangle_lines(bx, by, bw, bh, Color::new(72, 224, 174, 200));
+    d.draw_rectangle(bx, by, bw, bh, Color::new(14, 20, 28, 224));
+    d.draw_rectangle_lines(bx, by, bw, bh, Color::new(72, 224, 174, 205));
 
-    let fs = if compact { 11 } else { 14 };
+    let fs = if compact { 12 } else { 16 };
     let head = format!("{} Lv.{}  {}/{}", hero_name(h.id, lang), h.level, h.kills, h.deaths);
     font.draw_text(&head, bx + 6, by + 4, fs, Color::RAYWHITE);
 
@@ -363,9 +363,9 @@ fn draw_player_badge(
 
     // HP bar
     let bar_x = bx + 6;
-    let bar_y = by + if compact { 19 } else { 24 };
+    let bar_y = by + if compact { 20 } else { 25 };
     let bar_w = bw - 12;
-    let bar_h = if compact { 11 } else { 15 };
+    let bar_h = if compact { 12 } else { 16 };
     d.draw_rectangle(bar_x, bar_y, bar_w, bar_h, Color::new(28, 34, 42, 240));
     let fill = ((bar_w as f32) * (h.hp / h.max_hp).clamp(0.0, 1.0)) as i32;
     d.draw_rectangle(bar_x, bar_y, fill, bar_h, Color::new(62, 214, 146, 255));
@@ -374,13 +374,13 @@ fn draw_player_badge(
         d.draw_rectangle(bar_x, bar_y, sw_bar, 3, Color::WHITE);
     }
     let hp_txt = format!("{}/{}", h.hp as i32, h.max_hp as i32);
-    let hfs = if compact { 10 } else { 12 };
+    let hfs = if compact { 10 } else { 13 };
     let htw = font.measure_text(&hp_txt, hfs);
     font.draw_text(&hp_txt, bar_x + (bar_w - htw) / 2, bar_y + (bar_h - hfs) / 2, hfs, Color::BLACK);
 
     // XP progress bar right below HP bar
-    let xp_y = bar_y + bar_h + if compact { 3 } else { 5 };
-    let xp_h = if compact { 10 } else { 13 };
+    let xp_y = bar_y + bar_h + if compact { 3 } else { 4 };
+    let xp_h = if compact { 11 } else { 14 };
     d.draw_rectangle(bar_x, xp_y, bar_w, xp_h, Color::new(22, 26, 38, 240));
     let (xp_ratio, xp_txt, xp_col) = if h.level >= MAX_LEVEL {
         (1.0f32, "XP MAX".to_string(), Color::new(240, 198, 72, 255))
@@ -400,7 +400,7 @@ fn draw_player_badge(
     if xp_fill > 2 {
         d.draw_rectangle(bar_x, xp_y, xp_fill, 2, Color::new(255, 255, 255, 70));
     }
-    let xfs = if compact { 9 } else { 11 };
+    let xfs = if compact { 10 } else { 12 };
     let xtw = font.measure_text(&xp_txt, xfs);
     let xp_txt_col = if h.level >= MAX_LEVEL { Color::BLACK } else { Color::RAYWHITE };
     font.draw_text(&xp_txt, bar_x + (bar_w - xtw) / 2, xp_y + (xp_h - xfs) / 2, xfs, xp_txt_col);
@@ -414,7 +414,7 @@ fn draw_minimap(
     sw: i32,
     compact: bool,
 ) {
-    let mw = if compact { 106.0 } else { 168.0 };
+    let mw = if compact { 106.0 } else if sw < 800 { 144.0 } else { 176.0 };
     let mh = mw * (world.map.height / world.map.width);
     let mx = sw as f32 - mw - 6.0;
     let my = 4.0;
@@ -520,10 +520,10 @@ fn draw_bottom_skill_deck(
     lang: Lang,
 ) -> i32 {
     let spec = hero_spec(h.id);
-    let card_w = if compact { 96 } else { 138 };
-    let card_h = if compact { 40 } else { 54 };
-    let atk_w = if compact { 76 } else { 108 };
-    let gap = if compact { 6 } else { 10 };
+    let card_w = if compact { 98 } else if sw < 800 { 156 } else { 164 };
+    let card_h = if compact { 42 } else { 58 };
+    let atk_w = if compact { 78 } else if sw < 800 { 116 } else { 126 };
+    let gap = if compact { 6 } else { 8 };
     let total_w = atk_w + card_w * 3 + gap * 3;
     let start_x = (sw - total_w) / 2;
     let top_y = sh - card_h - 6;
@@ -538,14 +538,14 @@ fn draw_bottom_skill_deck(
     };
     d.draw_rectangle(start_x, top_y, atk_w, card_h, atk_bg);
     d.draw_rectangle_lines(start_x, top_y, atk_w, card_h, COLOR_RANGE_ATTACK);
-    let fs1 = if compact { 11 } else { 14 };
-    let fs2 = if compact { 10 } else { 12 };
+    let fs1 = if compact { 12 } else { 16 };
+    let fs2 = if compact { 10 } else { 14 };
     let (atk_l1, atk_l2) = match lang {
         Lang::Zh => ("普攻 [A/J]", "按住:射程"),
         Lang::En => ("ATK [A/J]", "Hold:Rng"),
     };
     font.draw_text(atk_l1, start_x + 6, top_y + 5, fs1, COLOR_RANGE_ATTACK);
-    font.draw_text(atk_l2, start_x + 6, top_y + if compact { 22 } else { 29 }, fs2, Color::LIGHTGRAY);
+    font.draw_text(atk_l2, start_x + 6, top_y + if compact { 22 } else { 31 }, fs2, Color::LIGHTGRAY);
 
     let keys = ["X/K", "Y/L", "B/I"];
     let colors = [COLOR_RANGE_S1, COLOR_RANGE_S2, COLOR_RANGE_S3];
@@ -620,7 +620,7 @@ fn draw_bottom_skill_deck(
         font.draw_text(
             &line2,
             bx + 6,
-            top_y + if compact { 21 } else { 27 },
+            top_y + if compact { 22 } else { 31 },
             fs2,
             if can_up {
                 Color::GOLD
@@ -637,7 +637,7 @@ fn draw_bottom_skill_deck(
             } else {
                 Color::new(56, 68, 82, 220)
             };
-            d.draw_rectangle(bx + card_w - 22 + t as i32 * 6, top_y + 6, 4, 4, pip_col);
+            d.draw_rectangle(bx + card_w - 26 + t as i32 * 7, top_y + 7, 5, 5, pip_col);
         }
     }
 

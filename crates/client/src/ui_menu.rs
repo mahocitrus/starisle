@@ -58,12 +58,12 @@ impl MainMenuState {
         }
 
         // Mouse hover & click hit-testing for the 4 menu buttons
-        let compact = sw < 680 || sh < 420;
-        let bw = if compact { 224 } else { 310 };
-        let bh = if compact { 25 } else { 38 };
-        let gap = if compact { 6 } else { 10 };
+        let compact = sw < 560 || sh < 360;
+        let bw = if compact { 224 } else { 340 };
+        let bh = if compact { 26 } else { 42 };
+        let gap = if compact { 6 } else { 12 };
         let bx = (sw - bw) / 2;
-        let start_y = if compact { sh / 2 - 22 } else { sh / 2 - 28 };
+        let start_y = if compact { sh / 2 - 22 } else { (sh / 2 - 58).max(152) };
 
         for i in 0..4 {
             let by = start_y + i as i32 * (bh + gap);
@@ -104,7 +104,7 @@ impl MainMenuState {
         sh: i32,
         time: f32,
     ) {
-        let compact = sw < 680 || sh < 420;
+        let compact = sw < 560 || sh < 360;
 
         // Atmospheric dark vignette over the live panning 2.5D arena
         d.draw_rectangle(0, 0, sw, sh, Color::new(10, 16, 26, 178));
@@ -118,9 +118,9 @@ impl MainMenuState {
             Lang::Zh => "弦庭  XIANTING",
             Lang::En => "XIANTING",
         };
-        let title_fs = if compact { 28 } else { 48 };
+        let title_fs = if compact { 28 } else { 46 };
         let tw = font.measure_text(title, title_fs);
-        let title_y = if compact { 18 } else { sh / 2 - 165 };
+        let title_y = if compact { 18 } else { (sh / 2 - 196).max(34) };
         let glow_pulse = ((time * 2.4).sin() * 0.5 + 0.5) * 40.0;
         font.draw_text(title, (sw - tw) / 2 + 3, title_y + 3, title_fs, Color::new(8, 12, 18, 240));
         font.draw_text(
@@ -135,7 +135,7 @@ impl MainMenuState {
             Lang::Zh => "3v3 双线竞技场  |  v0.24 双语版",
             Lang::En => "3v3 TWIN-LANE ARENA  |  v0.24",
         };
-        let sub_fs = if compact { 12 } else { 17 };
+        let sub_fs = if compact { 13 } else { 18 };
         let sub_w = font.measure_text(sub, sub_fs);
         font.draw_text(
             sub,
@@ -160,12 +160,12 @@ impl MainMenuState {
                 "LANGUAGE: EN  [切换 中文]",
             ],
         };
-        let bw = if compact { 224 } else { 310 };
-        let bh = if compact { 25 } else { 38 };
-        let gap = if compact { 6 } else { 10 };
+        let bw = if compact { 224 } else { 340 };
+        let bh = if compact { 26 } else { 42 };
+        let gap = if compact { 6 } else { 12 };
         let bx = (sw - bw) / 2;
-        let start_y = if compact { sh / 2 - 22 } else { sh / 2 - 28 };
-        let btn_fs = if compact { 13 } else { 18 };
+        let start_y = if compact { sh / 2 - 22 } else { (sh / 2 - 58).max(152) };
+        let btn_fs = if compact { 14 } else { 20 };
 
         for (i, label) in labels.iter().enumerate() {
             let by = start_y + i as i32 * (bh + gap);
@@ -200,22 +200,22 @@ impl MainMenuState {
             Lang::Zh => "方向键/WS: 选择   A/J/Enter: 确认   T: 切换语言",
             Lang::En => "D-Pad / W,S: Select   A / J / Enter: Confirm   T: Language",
         };
-        let hfs = if compact { 11 } else { 14 };
+        let hfs = if compact { 12 } else { 15 };
         let hw = font.measure_text(hint, hfs);
-        font.draw_text(hint, (sw - hw) / 2, sh - if compact { 18 } else { 26 }, hfs, Color::new(178, 196, 212, 220));
+        font.draw_text(hint, (sw - hw) / 2, sh - if compact { 18 } else { 28 }, hfs, Color::new(178, 196, 212, 220));
 
         // Help / Rules modal
         if self.show_help {
-            let mw = if compact { (sw - 24).min(440) } else { 560 };
-            let mh = if compact { 196 } else { 270 };
+            let mw = if compact { (sw - 24).min(440) } else { (sw - 32).min(588) };
+            let mh = if compact { 200 } else { 304 };
             let mx = (sw - mw) / 2;
             let my = (sh - mh) / 2;
             d.draw_rectangle(mx, my, mw, mh, Color::new(12, 18, 28, 248));
             d.draw_rectangle_lines(mx, my, mw, mh, Color::GOLD);
 
-            let tfs = if compact { 14 } else { 20 };
-            let lfs = if compact { 11 } else { 15 };
-            let step = if compact { 19 } else { 27 };
+            let tfs = if compact { 15 } else { 22 };
+            let lfs = if compact { 12 } else { 16 };
+            let step = if compact { 19 } else { 30 };
             let header = match lang {
                 Lang::Zh => "弦庭 · 操作与核心规则",
                 Lang::En => "HOW TO PLAY XIANTING",
@@ -500,11 +500,12 @@ impl DraftState {
         sh: i32,
         time: f32,
     ) {
-        let compact = sw < 680 || sh < 420;
+        let compact = sw < 560 || sh < 360;
+        let handheld = !compact && (sw < 900 || sh < 600);
         d.draw_rectangle(0, 0, sw, sh, Color::new(12, 18, 28, 224));
 
         // 1. Top Phase Header & Ban Slots
-        let top_h = if compact { 38 } else { 58 };
+        let top_h = if compact { 38 } else { 56 };
         d.draw_rectangle(0, 0, sw, top_h, Color::new(16, 24, 38, 242));
         d.draw_line(0, top_h, sw, top_h, Color::new(82, 112, 146, 200));
 
@@ -522,12 +523,12 @@ impl DraftState {
             (DraftStep::Done, Lang::Zh) => ("阵容锁定！全员准备从家出发...", Color::new(92, 245, 168, 255)),
             (DraftStep::Done, Lang::En) => ("DRAFT COMPLETE! DEPLOYING TO BASE...", Color::new(92, 245, 168, 255)),
         };
-        let pfs = if compact { 12 } else { 19 };
+        let pfs = if compact { 13 } else { 19 };
         let pw = font.measure_text(phase_txt, pfs);
         font.draw_text(phase_txt, (sw - pw) / 2, if compact { 4 } else { 8 }, pfs, phase_col);
 
         // Ban badges under header
-        let bfs = if compact { 10 } else { 13 };
+        let bfs = if compact { 11 } else { 14 };
         let none_lbl = match lang {
             Lang::Zh => "无",
             Lang::En => "NONE",
@@ -545,10 +546,10 @@ impl DraftState {
         font.draw_text(&r_ban_str, sw - rbw - 10, top_h - bfs - 4, bfs, Color::new(255, 138, 138, 225));
 
         // 2. Side Team Rosters (Blue Left, Red Right)
-        let side_w = if compact { 82 } else { 156 };
-        let slot_h = if compact { 46 } else { 96 };
-        let slot_gap = if compact { 6 } else { 14 };
-        let roster_y = top_h + if compact { 12 } else { 28 };
+        let side_w = if compact { 82 } else if handheld { 104 } else { 156 };
+        let slot_h = if compact { 46 } else if handheld { 74 } else { 96 };
+        let slot_gap = if compact { 6 } else if handheld { 10 } else { 14 };
+        let roster_y = top_h + if compact { 10 } else if handheld { 14 } else { 28 };
 
         let active_blue = match self.step {
             DraftStep::BluePick1 => Some(0),
@@ -652,7 +653,7 @@ impl DraftState {
             }
 
             let port_x = cx as f32 + card_w as f32 * 0.5;
-            let port_y = cy as f32 + if compact { 24.0 } else { 40.0 };
+            let port_y = cy as f32 + if compact { 24.0 } else if handheld { 32.0 } else { 40.0 };
             let (pcol, acol) = if banned {
                 (Color::new(96, 96, 102, 255), Color::new(132, 132, 138, 255))
             } else {
@@ -669,16 +670,16 @@ impl DraftState {
                     HeroId::Kui => (Color::new(186, 148, 88, 255), Color::new(255, 212, 96, 255)),
                 }
             };
-            draw_hero_portrait(d, hid, port_x, port_y, pcol, acol, if compact { 0.52 } else { 0.78 }, time);
+            draw_hero_portrait(d, hid, port_x, port_y, pcol, acol, if compact { 0.52 } else if handheld { 0.66 } else { 0.78 }, time);
 
-            let nfs = if compact { 12 } else { 15 };
-            let rfs = if compact { 10 } else { 12 };
+            let nfs = if compact { 12 } else { 16 };
+            let rfs = if compact { 10 } else { 13 };
             let tag = hero_name(hid, lang);
             let tag_w = font.measure_text(tag, nfs);
             font.draw_text(
                 tag,
                 cx + (card_w - tag_w) / 2,
-                cy + if compact { 43 } else { 70 },
+                cy + if compact { 43 } else if handheld { 58 } else { 70 },
                 nfs,
                 if banned { Color::GRAY } else { Color::RAYWHITE },
             );
@@ -688,7 +689,7 @@ impl DraftState {
             font.draw_text(
                 &hp_s,
                 cx + (card_w - hpw) / 2,
-                cy + if compact { 58 } else { 90 },
+                cy + if compact { 58 } else if handheld { 77 } else { 90 },
                 rfs,
                 if banned { Color::DARKGRAY } else { Color::new(112, 238, 168, 255) },
             );
@@ -720,8 +721,12 @@ impl DraftState {
                     hero_full_name(hid, lang), role, spec.hp_per_lvl as i32, spec.dmg_per_lvl as i32, skills_txt
                 ),
             };
-            let dfs = if compact { 10 } else { 14 };
-            let dw = font.measure_text(&detail, dfs);
+            let mut dfs = if compact { 11 } else { 15 };
+            let mut dw = font.measure_text(&detail, dfs);
+            if dw > sw - 16 && dfs > 12 {
+                dfs = 13;
+                dw = font.measure_text(&detail, dfs);
+            }
             font.draw_text(&detail, (sw - dw) / 2, info_y, dfs, Color::new(220, 236, 250, 245));
         }
 
@@ -743,7 +748,7 @@ impl DraftState {
                 sh_b,
                 if focused { Color::GOLD } else { Color::GRAY },
             );
-            let sfs = if compact { 11 } else { 15 };
+            let sfs = if compact { 12 } else { 16 };
             let txt = match lang {
                 Lang::Zh => "跳过禁用",
                 Lang::En => "SKIP BAN",
@@ -769,29 +774,30 @@ impl DraftState {
             (_, Lang::Zh) => "正在完成 BP 选人...   Esc/B: 返回主菜单",
             (_, Lang::En) => "Drafting teams...   Esc/B: Cancel to Main Menu",
         };
-        let hfs = if compact { 10 } else { 14 };
+        let hfs = if compact { 11 } else { 14 };
         let hw = font.measure_text(hint, hfs);
         font.draw_text(hint, (sw - hw) / 2, sh - if compact { 16 } else { 24 }, hfs, Color::new(178, 198, 214, 220));
     }
 }
 
 fn draft_card_layout(sw: i32, sh: i32) -> (i32, i32, i32, i32, i32) {
-    let compact = sw < 680 || sh < 420;
-    let card_w = if compact { 58 } else { 104 };
-    let card_h = if compact { 74 } else { 112 };
-    let gap = if compact { 5 } else { 10 };
+    let compact = sw < 560 || sh < 360;
+    let handheld = !compact && (sw < 900 || sh < 600);
+    let card_w = if compact { 58 } else if handheld { 76 } else { 104 };
+    let card_h = if compact { 74 } else if handheld { 98 } else { 112 };
+    let gap = if compact { 5 } else if handheld { 6 } else { 10 };
     let total_w = card_w * 5 + gap * 4;
     let start_x = (sw - total_w) / 2;
-    let start_y = if compact { 44 } else { (sh - (card_h * 2 + gap)) / 2 - 22 };
+    let start_y = if compact { 44 } else if handheld { 70 } else { (sh - (card_h * 2 + gap)) / 2 - 22 };
     (card_w, card_h, gap, start_x, start_y)
 }
 
 fn skip_ban_rect(sw: i32, sh: i32) -> (i32, i32, i32, i32) {
-    let compact = sw < 680 || sh < 420;
+    let compact = sw < 560 || sh < 360;
     let (_, card_h, gap, _, start_y) = draft_card_layout(sw, sh);
-    let w = if compact { 104 } else { 156 };
-    let h = if compact { 20 } else { 30 };
-    ((sw - w) / 2, start_y + card_h * 2 + gap + if compact { 22 } else { 36 }, w, h)
+    let w = if compact { 110 } else { 168 };
+    let h = if compact { 22 } else { 32 };
+    ((sw - w) / 2, start_y + card_h * 2 + gap + if compact { 24 } else { 36 }, w, h)
 }
 
 fn hit_test_draft_cards(mouse: Vector2, sw: i32, sh: i32, include_skip: bool) -> Option<usize> {
@@ -849,7 +855,7 @@ fn draw_team_slot(
         d.draw_rectangle(x, y, 4, h, Color::GOLD);
     }
 
-    let lfs = if compact { 10 } else { 13 };
+    let lfs = if compact { 10 } else { 14 };
     font.draw_text(label, x + 6, y + 4, lfs, if is_active { Color::GOLD } else { accent_col });
 
     if let Some(hid) = picked {
@@ -860,7 +866,9 @@ fn draw_team_slot(
                 Team::Blue => (Color::new(58, 178, 252, 255), Color::new(248, 224, 114, 255)),
                 Team::Red => (Color::new(236, 82, 84, 255), Color::new(255, 186, 134, 255)),
             };
-            draw_hero_portrait(d, hid, (x + w - 34) as f32, (y + h / 2 + 4) as f32, pcol, acol, 0.72, time);
+            let pscale = if w < 120 { 0.56 } else { 0.72 };
+            let px_off = if w < 120 { 24 } else { 34 };
+            draw_hero_portrait(d, hid, (x + w - px_off) as f32, (y + h / 2 + 4) as f32, pcol, acol, pscale, time);
         }
     } else {
         let wait = if is_active {
