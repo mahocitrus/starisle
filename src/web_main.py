@@ -44,6 +44,9 @@ def status() -> str:
         "pause_open": bool(app.pause_open),
         "upgrade_overlay": app.upgrade_options is not None,
         "web": True,
+        "audio_enabled": bool(getattr(getattr(app, "audio", None), "enabled", False)),
+        "audio_error": getattr(getattr(app, "audio", None), "error", ""),
+        "audio_played": getattr(getattr(app, "audio", None), "played", 0),
     }
     if app.draft is not None:
         payload.update({
@@ -66,6 +69,8 @@ def status() -> str:
             "human_hp": round(human.hp, 1) if human is not None else None,
             "human_x": round(human.x, 2) if human is not None else None,
             "human_y": round(human.y, 2) if human is not None else None,
+            "human_gold": round(human.gold, 1) if human is not None else None,
+            "human_items": list(human.items) if human is not None else [],
         })
     return json.dumps(payload, ensure_ascii=False)
 

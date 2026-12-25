@@ -9,6 +9,8 @@ from src.game import (
     BOSS_HP,
     BOSS_SPAWN_TIMES,
     CAMP_RESPAWN,
+    GEAR,
+    GEAR_BY_ID,
     MATCH_DURATION,
     MAX_LEVEL,
     XP_NEXT,
@@ -388,6 +390,97 @@ class FullMatchTests(unittest.TestCase):
         if g.time >= BOSS_SPAWN_TIMES[0]:
             self.assertGreater(g.next_boss_idx, 0)
         self.assertTrue(any(not t.alive for t in g.towers[0].values()) or any(not t.alive for t in g.towers[1].values()))
+
+
+class EconomyAndFeedbackTests(unittest.TestCase):
+    def test_last_hit_gold_and_assist_gold(self):
+        g = new_game(blue=("lan", "zheng", "pan"), human_slot=0)
+        h = g.human
+        mate = g.blue_heroes[1]
+        mate.x, mate.y = h.x, h.y
+        h.gold = 0.0
+        mate.gold = 0.0
+        minion = Unit(1, "minion", "测试兵", h.x + 20.0, h.y, 30.0, radius=4.0)
+        g.units.append(minion)
+        g.deal_damage(minion, 100.0, 0, h)
+        self.assertFalse(minion.alive)
+        self.assertAlmostEqual(h.gold, 26.0)
+        self.assertAlmostEqual(mate.gold, 4.0)
+
+    def test_items_auto_buy_and_change_stats(self):
+        g = new_game(blue=("lan", "zheng", "pan"), human_slot=0)
+        h = g.human
+        self.assertEqual(h.role, "damage")
+        old_attack = h.attack_damage
+        old_speed = h.move_speed
+        g.gain_gold(h, 340.0)
+        self.assertEqual(h.items, ["edge"])
+        self.assertAlmostEqual(h.attack_damage, old_attack + 14.0)
+        g.gain_gold(h, 400.0)
+        self.assertEqual(h.items[-1], "echo")
+        self.assertAlmostEqual(h.gear_cdr, 0.10)
+        base_cd = h.skill(0)["cooldown"]
+        self.assertTrue(g.cast_skill(h, 0))
+        self.assertAlmostEqual(h.skill_cd[0], base_cd * 0.90, places=5)
+        g.gain_gold(h, 780.0)  # haste 340, then leech 440
+        self.assertEqual(h.items, ["edge", "echo", "haste", "leech"])
+        self.assertAlmostEqual(h.move_speed, old_speed * 1.08)
+        self.assertAlmostEqual(h.gear_vamp, 0.08)
+        target = g.red_heroes[0]
+        target.x, target.y = h.x + 20.0, h.y
+        target.max_hp = target.hp = 5000.0
+        h.hp = h.max_hp - 100.0
+        before = h.hp
+        g.deal_damage(target, 100.0, 0, h)
+        self.assertAlmostEqual(h.hp - before, 8.0, places=5)
+
+    def test_level_up_keeps_gear_bonuses(self):
+        g = new_game(blue=("lan", "zheng", "pan"), human_slot=0)
+        h = g.human
+        g.gain_gold(h, 400.0)  # buys edge (340), not enough for echo
+        self.assertEqual(h.items, ["edge"])
+        gear_attack = h.attack_damage - h.base_attack_damage
+        g.gain_xp(h, XP_NEXT[0])
+        self.assertEqual(h.level, 2)
+        expected = h.base_attack_damage * 1.05 + gear_attack
+        self.assertAlmostEqual(h.attack_damage, expected, places=4)
+
+    def test_hit_feedback_and_skill_cues(self):
+        g = new_game(blue=("lan", "zheng", "pan"), human_slot=0)
+        h = g.human
+        target = g.red_heroes[0]
+        target.x, target.y = h.x + 20.0, h.y
+        target.max_hp = target.hp = 5000.0
+        g.cues.clear()
+        g.particles.clear()
+        g.floaters.clear()
+        g.deal_damage(target, 120.0, 0, h)
+        self.assertIn("hit_hero", g.cues)
+        self.assertTrue(g.particles)
+        self.assertTrue(g.floaters)
+        self.assertEqual(g.floaters[-1].text, "120")
+        g.cues.clear()
+        h.attack_cd = 0.0
+        self.assertTrue(g.hero_basic_attack(h))
+        self.assertIn("basic", g.cues)
+        g.cues.clear()
+        h.skill_cd = [0.0, 0.0, 0.0]
+        self.assertTrue(g.cast_skill(h, 0))
+        self.assertIn("cast_line", g.cues)
+
+    def test_camp_clear_buffs_nearby_team(self):
+        g = new_game(human_slot=0, time=10.0)
+        h = g.human
+        mate = g.blue_heroes[1]
+        mate.x, mate.y = h.x + 80.0, h.y
+        camp = Unit(-1, "camp", "小野怪", h.x + 20.0, h.y, 30.0, radius=16.0)
+        g.units.append(camp)
+        g.deal_damage(camp, 100.0, 0, h)
+        self.assertFalse(camp.alive)
+        self.assertGreater(h.speed_buff_until, g.time)
+        self.assertAlmostEqual(h.speed_buff_pct, 0.12)
+        self.assertAlmostEqual(mate.speed_buff_pct, 0.12)
+        self.assertIn("camp_clear", g.cues)
 
 
 if __name__ == "__main__":

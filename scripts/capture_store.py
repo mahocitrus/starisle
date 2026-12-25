@@ -173,12 +173,12 @@ def drive_and_capture(app: App, blue: list[str], red: list[str], human_slot: int
             captured["upgrade"] = True
             snapshot_log.append(("upgrade", round(g.time, 1), h.level, h.kills, h.deaths))
         choose_upgrade(g)
-        if not captured["game"] and h.alive and h.level >= 2 and h.hp_ratio() >= 0.35 and g.time >= 100.0:
+        if not captured["game"] and h.alive and h.hp_ratio() >= 0.35 and g.time >= 60.0:
             enemies = [e for e in g.red_heroes if e.alive and dist(h.x, h.y, e.x, e.y) < 240.0]
             effects = len(g.pending) + len(g.zones) + len(g.projectiles) + len(g.beams)
             visible_effects = len(g.pending) + len(g.zones) + len(g.projectiles)
-            away_from_base = dist(h.x, h.y, *BASE_CENTERS[0]) > 135.0
-            if enemies and effects >= 4 and visible_effects >= 1 and away_from_base:
+            away_from_base = all(dist(h.x, h.y, *center) > 80.0 for center in BASE_CENTERS.values())
+            if enemies and effects >= 3 and visible_effects >= 1 and away_from_base:
                 app.scene = "game"
                 app.game = g
                 app.upgrade_options = None

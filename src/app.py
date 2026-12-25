@@ -13,12 +13,14 @@ os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
 
 import pygame
 
+from .audio import AudioManager
 from .draft import DRAFT_ORDER, Draft
 from .game import (
     BOSS_DAMAGE,
     BOSS_HP,
     BOSS_SPAWN_TIMES,
     CORE_POSITIONS,
+    GEAR_BY_ID,
     MATCH_DURATION,
     MAX_LEVEL,
     TOWER_POSITIONS,
@@ -155,6 +157,7 @@ class App:
             self.window = pygame.display.set_mode((CANVAS_W, CANVAS_H), pygame.RESIZABLE)
         self.canvas = pygame.Surface((CANVAS_W, CANVAS_H)).convert()
         self._world_layer = pygame.Surface((WORLD_PX_W, WORLD_PX_H)).convert()
+        self.audio = AudioManager()
         self.clock = pygame.time.Clock()
         self.running = True
         self._fonts: dict[tuple[int, bool], pygame.font.Font] = {}
@@ -510,9 +513,16 @@ class App:
             rects.append(pygame.Rect(165 + i * 220, 250, 190, 260))
         return rects
 
+    def _play_game_cues(self, game: Game) -> None:
+        """Drain the simulation's sound cues into the optional speech/sfx mixer."""
+        for cue in game.cues:
+            self.audio.play(cue)
+        game.cues.clear()
+
     def handle_input(self, inp: InputFrame, dt: float) -> None:
         if self.scene == "title":
             if "A" in inp.pressed or (inp.click is not None and pygame.Rect(300, 444, 360, 74).collidepoint(inp.click)):
+                self.audio.play("ui_confirm")
                 self.start_draft()
             return
         if self.scene == "draft":
@@ -547,6 +557,8 @@ class App:
                     break
         if clicked is not None:
             self.draft_selected = clicked
+        if inp.dirs:
+            self.audio.play("ui_move")
         for direction in inp.dirs:
             if direction == "left" and self.draft_selected % 5 > 0:
                 self.draft_selected -= 1
@@ -561,8 +573,10 @@ class App:
             key = HERO_ORDER[self.draft_selected]
             if key in d.available:
                 d.apply(key)
+                self.audio.play("ui_confirm")
                 self._after_draft_action()
         if "B" in inp.pressed:
+            self.audio.play("ui_back")
             self.scene = "title"
 
     def _after_draft_action(self) -> None:
@@ -595,14 +609,18 @@ class App:
                     break
         if clicked is not None:
             self.choose_selected = clicked
+        if inp.dirs:
+            self.audio.play("ui_move")
         for direction in inp.dirs:
             if direction in ("left", "up"):
                 self.choose_selected = (self.choose_selected - 1) % len(self.draft.blue_picks)
             elif direction in ("right", "down"):
                 self.choose_selected = (self.choose_selected + 1) % len(self.draft.blue_picks)
         if "A" in inp.pressed or clicked is not None:
+            self.audio.play("ui_confirm")
             self.start_game(self.draft.blue_picks, self.draft.red_picks, self.choose_selected)
         elif "B" in inp.pressed:
+            self.audio.play("ui_back")
             self.scene = "title"
 
     def _upgrade_card_rects(self) -> list[pygame.Rect]:
@@ -629,6 +647,8 @@ class App:
                     break
         if clicked is not None:
             self.upgrade_selected = clicked
+        if inp.dirs:
+            self.audio.play("ui_move")
         for direction in inp.dirs:
             if direction in ("left", "right"):
                 self.upgrade_selected = (self.upgrade_selected + (1 if direction == "right" else -1)) % n
@@ -640,6 +660,7 @@ class App:
             opt = opts[self.upgrade_selected]
             ok = g.apply_upgrade(g.human, opt["skill_idx"], opt["option_idx"])
             if ok:
+                self._play_game_cues(g)
                 self.upgrade_selected = min(self.upgrade_selected, max(0, len(opts) - 1))
                 if g.human.upgrade_points > 0:
                     self._open_upgrade_overlay_if_needed()
@@ -661,6 +682,7 @@ class App:
 
     def _handle_pause(self, inp: InputFrame) -> None:
         if "START" in inp.pressed or "B" in inp.pressed:
+            self.audio.play("ui_back")
             self.pause_open = False
             return
         clicked = None
@@ -678,8 +700,10 @@ class App:
                 self.pause_selected = (self.pause_selected + 1) % 2
         if "A" in inp.pressed or clicked is not None:
             if self.pause_selected == 0:
+                self.audio.play("ui_confirm")
                 self.pause_open = False
             else:
+                self.audio.play("ui_back")
                 self._restart_to_title()
 
     def _handle_game(self, inp: InputFrame, dt: float) -> None:
@@ -688,8 +712,10 @@ class App:
         if g.over:
             # Two large result buttons: rematch (A) / title (B).
             if "A" in inp.pressed or (inp.click is not None and pygame.Rect(286, 560, 186, 52).collidepoint(inp.click)):
+                self.audio.play("ui_confirm")
                 self.start_draft()
             elif "B" in inp.pressed or (inp.click is not None and pygame.Rect(488, 560, 186, 52).collidepoint(inp.click)):
+                self.audio.play("ui_back")
                 self._restart_to_title()
             return
         if self.pause_open:
@@ -701,6 +727,7 @@ class App:
         if "START" in inp.pressed:
             self.pause_open = True
             self.pause_selected = 0
+            self.audio.play("pause")
             return
         if g.human is not None and not g.human.alive:
             human_input = {"move": (0.0, 0.0), "basic": False, "skills": []}
@@ -715,6 +742,7 @@ class App:
                 "skills": skills,
             }
         g.update(dt, human_input)
+        self._play_game_cues(g)
         if not g.over:
             self._open_upgrade_overlay_if_needed()
         else:
@@ -929,7 +957,14 @@ class App:
                 int(round(view_h * WORLD_SCALE)),
             )
             crop.clamp_ip(world.get_rect())
-            s.blit(pygame.transform.smoothscale(world.subsurface(crop), (CANVAS_W, CANVAS_H)), (0, 0))
+            frame = pygame.transform.smoothscale(world.subsurface(crop), (CANVAS_W, CANVAS_H))
+            if g.shake > 0.05:
+                dx = int(round(math.sin(g.time * 93.0) * g.shake))
+                dy = int(round(math.cos(g.time * 71.0) * g.shake * 0.78))
+                s.fill((5, 12, 18))
+                s.blit(frame, (dx, dy))
+            else:
+                s.blit(frame, (0, 0))
         self._draw_minimap(s, g, camera)
         self._draw_hud(s, g)
 
@@ -1025,7 +1060,7 @@ class App:
                     pygame.draw.circle(overlay, (255, 225, 145, 190), (cx, cy), r, 2)
                     rem = max(0.0, z.delay - z.age)
                     if rem > 0:
-                        self._draw_alpha_text(overlay, f"{rem:.1f}", 16, (255, 236, 188, 210), (cx, cy + r + 12), True, "center")
+                        self._draw_alpha_text(overlay, f"{rem:.1f}", 11, (255, 236, 188, 210), (cx, cy + r + 8), True, "center")
                 else:
                     damage = z.data.get("zone_damage", 0) > 0 or z.data.get("zone_trigger_damage", 0) > 0 or z.data.get("damage", 0) > 0
                     slow = z.data.get("zone_slow", 0) > 0 or z.data.get("zone_silence") or z.data.get("root_after", 0) > 0
@@ -1230,7 +1265,17 @@ class App:
             rr = int(f.radius * WORLD_SCALE * (0.7 + 0.3 * (1 - a)))
             pygame.draw.circle(overlay, (*f.color, int(160 * a)), (cx, cy), max(4, rr), 2)
             if f.text:
-                self._draw_alpha_text(overlay, f.text, 17, (*f.color, int(255 * a)), (cx, cy - rr - 10), True, "center")
+                self._draw_alpha_text(overlay, f.text, 12, (*f.color, int(255 * a)), (cx, cy - rr - 8), True, "center")
+        for particle in g.particles:
+            px, py = self._P(particle.x, particle.y)
+            a = max(0.0, min(1.0, particle.ttl / max(0.01, particle.max_ttl)))
+            radius = max(1, int(round(particle.size * WORLD_SCALE * (0.45 + 0.55 * a))))
+            pygame.draw.circle(overlay, (*particle.color, int(225 * a)), (px, py), radius)
+        for floater in g.floaters:
+            fx_x, fx_y = self._P(floater.x, floater.y)
+            a = max(0.0, min(1.0, floater.ttl / max(0.01, floater.max_ttl)))
+            self._draw_alpha_text(overlay, floater.text, floater.size, (*floater.color, int(255 * a)),
+                                  (fx_x, fx_y), True, "center")
         s.blit(overlay, (0, 0))
 
     def _draw_hud(self, s: pygame.Surface, g: Game) -> None:
@@ -1277,6 +1322,15 @@ class App:
         # Hero panel
         self._hero_emblem(s, 47, 684, 25, h.key)
         self._draw_text(s, f"{h.name} · {h.title}", 21, TEXT, (82, 651), True)
+        self._draw_text(s, f"金币 {int(h.gold)}", 14, GOLD_LIGHT, (322, 650), True, "topright")
+        for i in range(6):
+            slot = pygame.Rect(198 + i * 20, 667, 17, 14)
+            if i < len(h.items):
+                item = GEAR_BY_ID[h.items[i]]
+                self._panel(s, slot, fill="#142936", outline=item.get("color", GOLD), radius=3, width=1)
+                self._draw_text(s, item.get("glyph", "·"), 10, item.get("color", GOLD_LIGHT), slot.center, True, "center")
+            else:
+                self._panel(s, slot, fill="#0B1721", outline="#294657", radius=3, width=1)
         self._draw_text(s, f"Lv.{h.level}   K/D {h.kills}/{h.deaths}", 14, MUTED, (82, 681), False)
         self._draw_bar(s, pygame.Rect(196, 683, 116, 8), h.hp / max(1.0, h.max_hp), BLUE if h.team == 0 else RED)
         xp_ratio = 0.0 if h.level >= MAX_LEVEL else h.xp / max(1.0, h.xp_next())

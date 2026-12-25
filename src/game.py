@@ -70,6 +70,25 @@ MINION_SPEED = 54.0 * ARENA_SPEED_SCALE
 HERO_MAX_HP_GROWTH = 0.07
 HERO_AD_GROWTH = 0.05
 HUMAN_COLOR = (255, 255, 255)
+PASSIVE_GOLD_RATE = 2.0
+
+# Auto-purchased progression gear.  Every hero follows a role build order and
+# buys the next affordable item; this gives lane last hits and takedowns a
+# persistent payoff without adding a seventh control scheme to a handheld.
+GEAR = (
+    {"id": "edge", "name": "锋弦", "glyph": "锋", "color": "#F3B36A", "desc": "攻击 +14", "cost": 340, "attack": 14},
+    {"id": "echo", "name": "回音", "glyph": "回", "color": "#87D7FF", "desc": "技能冷却 −10%", "cost": 400, "cdr": 0.10},
+    {"id": "bulwark", "name": "铁壁", "glyph": "壁", "color": "#B1C7D1", "desc": "最大生命 +240", "cost": 400, "hp": 240},
+    {"id": "haste", "name": "疾风", "glyph": "疾", "color": "#9CE7C8", "desc": "移动速度 +8%", "cost": 340, "speed_pct": 0.08},
+    {"id": "leech", "name": "汲音", "glyph": "汲", "color": "#F08FB1", "desc": "伤害回复 8%", "cost": 440, "vamp": 0.08},
+    {"id": "resonance", "name": "共鸣", "glyph": "鸣", "color": "#FFE59A", "desc": "攻击 +16，最大生命 +120", "cost": 540, "attack": 16, "hp": 120},
+)
+GEAR_BY_ID = {item["id"]: item for item in GEAR}
+GEAR_ORDER = {
+    "tank": ("bulwark", "edge", "haste", "echo", "leech", "resonance"),
+    "damage": ("edge", "echo", "haste", "leech", "bulwark", "resonance"),
+    "support": ("echo", "bulwark", "haste", "edge", "leech", "resonance"),
+}
 
 _NAV: NavGrid | None = None
 
@@ -210,6 +229,12 @@ class Hero(Unit):
         self.deaths = 0
         self.damage_done = 0.0
         self.respawn_at = 0.0
+        self.gold = 0.0
+        self.items: list[str] = []
+        self.gear_ad = 0.0
+        self.gear_hp = 0.0
+        self.gear_cdr = 0.0
+        self.gear_vamp = 0.0
         self.mirror_pos: tuple[float, float] | None = None
         self.mirror_until = 0.0
         self.auto_counter = 0
@@ -320,6 +345,31 @@ class RingFX:
     text: str = ""
 
 
+@dataclass
+class Particle:
+    x: float
+    y: float
+    vx: float
+    vy: float
+    ttl: float
+    max_ttl: float
+    color: tuple[int, int, int]
+    size: float
+    gravity: float = 0.0
+
+
+@dataclass
+class FloatingText:
+    x: float
+    y: float
+    text: str
+    color: tuple[int, int, int]
+    ttl: float
+    max_ttl: float
+    size: int = 17
+    vy: float = -34.0
+
+
 class Game:
     def __init__(
         self,
@@ -336,6 +386,10 @@ class Game:
         self.log: list[LogEntry] = []
         self.beams: list[BeamFX] = []
         self.fx: list[RingFX] = []
+        self.particles: list[Particle] = []
+        self.floaters: list[FloatingText] = []
+        self.cues: list[str] = []
+        self.shake = 0.0
         self.pending: list[PendingEffect] = []
         self.projectiles: list[Projectile] = []
         self.zones: list[Zone] = []
@@ -401,6 +455,72 @@ class Game:
         self.fx.append(RingFX(x, y, radius, color, ttl, ttl, text))
         if len(self.fx) > 60:
             self.fx = self.fx[-60:]
+
+    def cue(self, name: str) -> None:
+        """Queue a sound/feedback cue for the UI without touching the mixer."""
+        self.cues.append(name)
+        if len(self.cues) > 160:
+            del self.cues[:-160]
+
+    def add_particles(self, x: float, y: float, color: tuple[int, int, int], count: int = 6,
+                      speed: float = 120.0, ttl: float = 0.4, size: float = 3.0,
+                      gravity: float = 0.0) -> None:
+        for _ in range(max(0, count)):
+            angle = self.rng.uniform(0.0, math.tau)
+            magnitude = self.rng.uniform(speed * 0.35, speed)
+            self.particles.append(Particle(
+                x, y, math.cos(angle) * magnitude, math.sin(angle) * magnitude,
+                ttl * self.rng.uniform(0.65, 1.15), ttl, color,
+                size * self.rng.uniform(0.7, 1.25), gravity,
+            ))
+        if len(self.particles) > 260:
+            del self.particles[:-260]
+
+    def add_float(self, x: float, y: float, text: str, color: tuple[int, int, int],
+                  ttl: float = 0.65, size: int = 17, vy: float = -34.0) -> None:
+        self.floaters.append(FloatingText(x, y, text, color, ttl, ttl, size, vy))
+        if len(self.floaters) > 48:
+            del self.floaters[:-48]
+
+    def add_shake(self, amount: float) -> None:
+        self.shake = min(16.0, max(self.shake, float(amount)))
+
+    def gain_gold(self, hero: Hero, amount: float) -> None:
+        if amount <= 0 or hero is None:
+            return
+        hero.gold += amount
+        self.auto_buy(hero)
+
+    def auto_buy(self, hero: Hero) -> None:
+        """Buy the next affordable item from the hero's role build order."""
+        order = GEAR_ORDER.get(hero.role, GEAR_ORDER["damage"])
+        while len(hero.items) < len(GEAR):
+            gear_id = next((candidate for candidate in order if candidate not in hero.items), None)
+            if gear_id is None:
+                return
+            item = GEAR_BY_ID[gear_id]
+            if hero.gold + 1e-6 < item["cost"]:
+                return
+            hero.gold -= item["cost"]
+            hero.items.append(gear_id)
+            if item.get("attack", 0):
+                hero.gear_ad += item["attack"]
+                hero.attack_damage += item["attack"]
+            if item.get("hp", 0):
+                hero.gear_hp += item["hp"]
+                hero.max_hp += item["hp"]
+                hero.hp += item["hp"]
+            if item.get("speed_pct", 0):
+                hero.move_speed *= 1.0 + item["speed_pct"]
+            if item.get("cdr", 0):
+                hero.gear_cdr = min(0.4, hero.gear_cdr + item["cdr"])
+            if item.get("vamp", 0):
+                hero.gear_vamp += item["vamp"]
+            if hero is self.human:
+                self.add_log(f"{hero.name} 购入 {item['name']} · {item['desc']}")
+                self.add_float(hero.x, hero.y - 28, f"装备 {item['name']}", (255, 226, 140), ttl=0.9, size=13)
+                self.add_particles(hero.x, hero.y, (255, 226, 140), 6, speed=90, ttl=0.45, size=2.5)
+                self.cue("buy")
 
     def core_open(self, team: int) -> bool:
         return not any(t.alive for t in self.towers[team].values())
@@ -521,16 +641,48 @@ class Game:
                 self._mark_combat(source if isinstance(source, Hero) else None)
                 if isinstance(target, Hero):
                     self._mark_combat(target)
+                    self.add_particles(target.x, target.y, (190, 235, 255), 4, speed=100.0, ttl=0.24, size=2.0)
+                    self.cue("hit_shield")
                 return absorbed
         target.hp -= applied
         if isinstance(source, Hero):
             source.damage_done += applied
             self._mark_combat(source)
+            if source.gear_vamp > 0 and target.kind in ("hero", "minion", "camp", "boss") and source.alive:
+                heal = min(applied * source.gear_vamp, max(0.0, source.max_hp - source.hp))
+                if heal > 0.0:
+                    source.hp += heal
         if isinstance(target, Hero):
             self._mark_combat(target)
+        if applied > 0:
+            self._damage_feedback(target, applied, source)
         if target.hp <= 0:
             self.handle_death(target, source_team, source)
         return applied
+
+    def _damage_feedback(self, target: Unit, applied: float, source: Unit | None) -> None:
+        """Hit sparks, floating damage numbers and the cue for one landed hit."""
+        amount = max(1, int(round(applied)))
+        if target.kind == "hero":
+            self.add_particles(target.x, target.y, (255, 229, 174), min(9, 3 + amount // 45),
+                               speed=155.0, ttl=0.32, size=2.6)
+            self.add_float(target.x, target.y - target.radius - 18, str(amount), (255, 234, 190),
+                           ttl=0.55, size=11 if amount < 85 else 13)
+            self.cue("hit_hero")
+            if target is self.human:
+                self.add_shake(min(5.0, 0.7 + amount * 0.035))
+        elif target.kind in ("tower", "core"):
+            self.add_particles(target.x, target.y, (255, 207, 122), 6 if target.kind == "core" else 3,
+                               speed=135.0, ttl=0.34, size=2.4)
+            if target.kind == "tower":
+                self.add_float(target.x, target.y - 28, str(amount), (255, 218, 148), ttl=0.55, size=10)
+            self.cue("hit_structure")
+        elif target.kind == "boss":
+            self.add_particles(target.x, target.y, (255, 214, 130), 3, speed=120.0, ttl=0.3, size=2.3)
+            self.cue("hit_structure")
+        elif isinstance(source, Hero) and target.kind in ("minion", "camp"):
+            self.add_particles(target.x, target.y, (255, 226, 172), 2, speed=90.0, ttl=0.24, size=2.0)
+            self.cue("hit_minion")
 
     def handle_death(self, target: Unit, killer_team: int, source: Unit | None) -> None:
         if not target.alive:
@@ -549,19 +701,30 @@ class Game:
             target.speed_buff_until = -1.0
             target.mirror_pos = None
             target.mirror_until = 0.0
+            team_color = (130, 190, 255) if victim_team == 0 else (255, 135, 120)
+            self.add_particles(target.x, target.y, team_color, 18, speed=220.0, ttl=0.7, size=3.4)
+            self.add_particles(target.x, target.y, (255, 236, 190), 6, speed=130.0, ttl=0.45, size=2.4)
+            self.add_fx(target.x, target.y, 48, team_color, 0.45)
+            self.add_shake(6.0)
+            self.cue("hero_down")
+            if source is self.human:
+                self.cue("kill_confirm")
             self.add_log(f"{target.name} 被击败")
             enemy_team = 1 - victim_team
             if enemy_team in (0, 1):
                 if isinstance(source, Hero) and source.team == enemy_team:
                     source.kills += 1
                     self.gain_xp(source, 95.0)
+                    self.gain_gold(source, 120.0)
                 for h in self.heroes:
                     if h.team == enemy_team and h is not source and h.alive and dist(h.x, h.y, target.x, target.y) <= 190:
                         self.gain_xp(h, 45.0)
+                        self.gain_gold(h, 50.0)
                 if not isinstance(source, Hero) and enemy_team in (0, 1):
                     for h in self.heroes:
                         if h.team == enemy_team and h.alive:
                             self.gain_xp(h, 35.0)
+                            self.gain_gold(h, 30.0)
             return
         if target.kind == "minion":
             enemy_team = 1 - victim_team
@@ -570,39 +733,70 @@ class Game:
                 share = MINION_XP / len(nearby)
                 for h in nearby:
                     self.gain_xp(h, share)
+                    if h is not source:
+                        self.gain_gold(h, 4.0)
+            if isinstance(source, Hero) and source.team == enemy_team:
+                self.gain_gold(source, 26.0)
+                self.add_particles(target.x, target.y, (255, 226, 150), 2, speed=70.0, ttl=0.25, size=1.8)
             return
         if target.kind == "tower":
             enemy_team = 1 - victim_team
             self.add_log(f"{'蓝' if victim_team == 0 else '红'}方门塔倒塌")
+            self.add_particles(target.x, target.y, (255, 192, 104), 24, speed=240.0, ttl=0.8, size=4.0)
+            self.add_particles(target.x, target.y, (255, 241, 200), 8, speed=150.0, ttl=0.55, size=2.8)
+            self.add_fx(target.x, target.y, 70, (255, 210, 120), 0.55)
+            self.add_shake(10.0)
+            self.cue("tower_fall")
             for h in self.heroes:
                 if h.team == enemy_team:
                     self.gain_xp(h, 55.0)
+                    self.gain_gold(h, 75.0)
             if self.core_open(victim_team):
                 self.add_log(f"{'蓝' if victim_team == 0 else '红'}方核心护盾解除")
             return
         if target.kind == "core":
             self.add_log(f"{'蓝' if victim_team == 0 else '红'}方核心被摧毁")
+            self.add_particles(target.x, target.y, (255, 215, 135), 32, speed=280.0, ttl=1.0, size=4.5)
+            self.add_particles(target.x, target.y, (255, 250, 230), 10, speed=170.0, ttl=0.7, size=3.0)
+            self.add_shake(14.0)
+            self.cue("core_down")
             self.finish(1 - victim_team, "core")
             return
         if target.kind == "camp":
             slot = getattr(target, "camp_slot", None)
             if slot is not None and 0 <= slot < len(self.camp_slots):
                 self.camp_slots[slot]["respawn_at"] = self.time + CAMP_RESPAWN
-            self.add_log("小野点已清理")
+            self.add_particles(target.x, target.y, (160, 235, 170), 9, speed=140.0, ttl=0.5, size=2.6)
+            self.cue("camp_clear")
             if isinstance(source, Hero):
                 self.gain_xp(source, 60.0)
+                self.gain_gold(source, 35.0)
             else:
                 enemy_team = 1 - target.team if target.team in (0, 1) else killer_team
                 for h in self.heroes:
                     if h.team == enemy_team and h.alive and dist(h.x, h.y, target.x, target.y) <= 160:
                         self.gain_xp(h, 40.0)
+                        self.gain_gold(h, 20.0)
+            team = source.team if isinstance(source, Hero) else killer_team
+            if team in (0, 1):
+                for h in self.heroes:
+                    if h.team == team and h.alive and (h is source or dist(h.x, h.y, target.x, target.y) <= 260.0):
+                        self._apply_speed_buff(h, 0.12, 8.0)
+                        h.hp = min(h.max_hp, h.hp + h.max_hp * 0.08)
+                        self.add_particles(h.x, h.y, (160, 235, 170), 5, speed=90.0, ttl=0.5, size=2.2, gravity=-12.0)
+                self.add_log("小野点已清理 · 附近队友短暂加速")
             return
         if target.kind == "boss":
             self.add_log(f"中央 Boss 被{'蓝' if killer_team == 0 else '红'}方击杀：全队 +1 升级点")
+            self.add_particles(target.x, target.y, (255, 210, 110), 26, speed=250.0, ttl=0.9, size=4.2)
+            self.add_particles(target.x, target.y, (255, 246, 215), 8, speed=160.0, ttl=0.6, size=2.8)
+            self.add_shake(8.0)
+            self.cue("boss_down")
             for h in self.heroes:
                 if h.team == killer_team:
                     h.upgrade_points += 1
                     self.gain_xp(h, 80.0)
+                    self.gain_gold(h, 80.0)
                     if not h.human:
                         self.auto_spend(h)
                 if h.team == killer_team:
@@ -623,12 +817,14 @@ class Game:
             hero.xp -= need
             old_max = hero.max_hp
             hero.level += 1
-            hero.max_hp = round(hero.base_max_hp * (1 + HERO_MAX_HP_GROWTH * (hero.level - 1)))
-            hero.attack_damage = hero.base_attack_damage * (1 + HERO_AD_GROWTH * (hero.level - 1))
+            hero.max_hp = round(hero.base_max_hp * (1 + HERO_MAX_HP_GROWTH * (hero.level - 1)) + hero.gear_hp)
+            hero.attack_damage = hero.base_attack_damage * (1 + HERO_AD_GROWTH * (hero.level - 1)) + hero.gear_ad
             if hero.alive:
                 hero.hp += hero.max_hp - old_max
             hero.upgrade_points += 1
             self.add_fx(hero.x, hero.y, 28, (140, 230, 255), 0.5, f"升级 Lv.{hero.level}")
+            self.add_particles(hero.x, hero.y, (165, 238, 255), 10, speed=115.0, ttl=0.6, size=2.6, gravity=-14.0)
+            self.cue("level_up")
             self.add_log(f"{hero.name} 升到 {hero.level} 级")
             if not hero.human:
                 self.auto_spend(hero)
@@ -675,6 +871,9 @@ class Game:
         hero.skill_ranks[skill_idx] = tier + 1
         hero.upgrade_points -= 1
         self.add_fx(hero.x, hero.y, 25, (255, 220, 120), 0.45, "技能升级")
+        if hero is self.human:
+            self.add_particles(hero.x, hero.y, (255, 226, 140), 10, speed=120.0, ttl=0.55, size=2.6)
+            self.cue("upgrade")
         return True
 
     # ------------------------------------------------------------- skill logic
@@ -785,6 +984,8 @@ class Game:
             if data.get("speed_buff_pct", 0) > 0 and (h is hero or data.get("team_share")):
                 self._apply_speed_buff(h, data["speed_buff_pct"] * (0.8 if h is not hero else 1.0), data.get("speed_buff_duration", 1.5))
         self.add_fx(hero.x, hero.y, radius, (140, 235, 220), 0.45, "护盾" if data.get("shield", 0) > 0 else "回复")
+        self.add_particles(hero.x, hero.y, (150, 240, 222), 9, speed=95.0, ttl=0.5, size=2.2, gravity=-16.0)
+        self.cue("heal" if data.get("heal", 0) > 0 else "shield")
 
     def _apply_zone_burst(self, z: Zone) -> None:
         data = z.data
@@ -827,6 +1028,8 @@ class Game:
             hero.mirror_pos = None
             hero.mirror_until = 0.0
             self.add_fx(hero.x, hero.y, 30, (190, 225, 255), 0.35)
+            self.add_particles(hero.x, hero.y, (190, 225, 255), 8, speed=120.0, ttl=0.35, size=2.3)
+            self.cue("cast_mirror_dash")
             return True
         if hero.skill_cd[idx] > 0:
             return False
@@ -850,7 +1053,8 @@ class Game:
         else:
             target = self.hero_target(hero, cast_range)
         # Set cooldown before scheduling delayed effects.
-        hero.skill_cd[idx] = float(skill.get("cooldown", 5.0))
+        hero.skill_cd[idx] = float(skill.get("cooldown", 5.0)) * (1.0 - hero.gear_cdr)
+        self.cue("cast_" + shape)
 
         if shape == "cone":
             dx, dy = self._aim_direction(hero, target)
@@ -1000,6 +1204,7 @@ class Game:
         if target is None:
             return False
         hero.attack_cd = hero.attack_interval
+        self.cue("basic")
         color = (220, 240, 255) if hero.team == 0 else (255, 205, 195)
         self.add_beam(hero.x, hero.y, target.x, target.y, color, 0.12)
         self.deal_damage(target, hero.attack_damage, hero.team, hero)
@@ -1050,6 +1255,10 @@ class Game:
         boss = Unit(-1, "boss", "中央 Boss", x, y, hp, radius=25.0, attack_damage=dmg, attack_range=BOSS_RANGE, attack_interval=BOSS_INTERVAL)
         self.units.append(boss)
         self.boss = boss
+        self.add_particles(x, y, (255, 198, 106), 20, speed=190.0, ttl=0.8, size=3.4)
+        self.add_particles(x, y, (255, 242, 210), 8, speed=120.0, ttl=0.55, size=2.4, gravity=-16.0)
+        self.add_shake(6.0)
+        self.cue("boss_spawn")
         self.add_log(f"{'5:00' if idx == 0 else '10:00'} 中央 Boss 已出现，击杀后全队每人 +1 升级点")
 
     def _maybe_spawn_boss(self) -> None:
@@ -1123,8 +1332,13 @@ class Game:
         hero.ai_path = []
         hero.ai_goal = None
         self.add_fx(hero.x, hero.y, 28, (165, 235, 255), 0.5, "重生")
+        self.add_particles(hero.x, hero.y, (165, 235, 255), 12, speed=130.0, ttl=0.6, size=2.5, gravity=-28.0)
+        self.cue("respawn")
 
     def update_hero_passives(self, dt: float) -> None:
+        for h in self.heroes:
+            h.gold += PASSIVE_GOLD_RATE * dt
+            self.auto_buy(h)
         for h in self.heroes:
             if not h.alive:
                 continue
@@ -1259,6 +1473,19 @@ class Game:
         for f in self.fx:
             f.ttl -= dt
         self.fx = [f for f in self.fx if f.ttl > 0]
+        for particle in self.particles:
+            particle.x += particle.vx * dt
+            particle.y += particle.vy * dt
+            particle.vy += particle.gravity * dt
+            particle.vx *= max(0.0, 1.0 - 2.6 * dt)
+            particle.vy *= max(0.0, 1.0 - 1.2 * dt)
+            particle.ttl -= dt
+        self.particles = [p for p in self.particles if p.ttl > 0]
+        for floater in self.floaters:
+            floater.y += floater.vy * dt
+            floater.ttl -= dt
+        self.floaters = [f for f in self.floaters if f.ttl > 0]
+        self.shake = max(0.0, self.shake - 28.0 * dt)
 
     def _zone_contains(self, z: Zone, u: Unit) -> bool:
         if z.shape == "circle":
@@ -1410,7 +1637,9 @@ class Game:
         self.winner = winner
         self.reason = reason
         if winner is None:
+            self.cue("draw")
             self.add_log("对局结束：平局")
         else:
+            self.cue("victory" if winner == 0 else "defeat")
             what = "摧毁核心" if reason == "core" else "15:00 结算"
             self.add_log(f"{'蓝' if winner == 0 else '红'}方胜利（{what}）")

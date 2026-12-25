@@ -9,6 +9,11 @@ All game code in this repository is original work for this project and licensed 
   - License: SIL Open Font License 1.1 — see `assets/fonts/OFL.txt`.
   - The web build copies the same font and its license into `dist/web/game/assets/fonts/`; a copy of the license also lives in `web/licenses/NotoSansSC-OFL.txt`.
 
+## Audio
+
+- **`assets/audio/*.wav`** — 31 original short sound effects (UI, attacks, skill casts, hit feedback, deaths, objectives, purchase and match result cues). They are synthesized deterministically from sine partials, filtered noise and envelopes by `scripts/build_audio.py` using only the Python standard library, then committed as mono 22.05 kHz 16-bit PCM. No third-party samples, recordings or music are used; the same project MIT license applies.
+- `src/audio.py` plays these cues through `pygame.mixer` at low, throttled volumes and falls back to silence when no audio device is available. `GIZLET_DISABLE_AUDIO=1` disables it explicitly. The original wave files travel inside both the Gizlet OS package and the web package under `assets/audio/` / `game/assets/audio/`.
+
 ## Project art
 
 - Map blueprints under `design/`: generated for this project with Python/Pillow from original geometry.

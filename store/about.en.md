@@ -10,6 +10,8 @@ Welcome to Xianting — a fifteen-minute 3v3 single-player MOBA of twin-lane res
 
 **New in v0.4.0:** the arena is now three times the original blueprint (1920×1440 design units). The camera shows about 23% of the map width, close to Honor of Kings' vision-diameter-to-map ratio of roughly one quarter.
 
+**New in v0.5.0:** original synthesized sound effects, floating damage numbers and hit particles, and camera shake; plus gold, six auto-bought items, and a short speed/heal reward for clearing a jungle camp.
+
 ## How a match unfolds
 
 A pick-and-ban draft uses all ten heroes: after alternating bans and picks, choose which of Blue's three drafted heroes to control; bots play the other two.
@@ -45,8 +47,8 @@ Destroy the enemy core to win immediately. At 15:00, compare remaining core HP p
 | X | Skill 2 |
 | Y | Skill 3 |
 
-## v0.4 notes and credits
+## v0.5 notes and credits
 
-Xianting remains an offline 3v3 bot-match game: Play online launches the single-player match in your browser, not online multiplayer. There are no accounts, audio, or save interface, and the browser version has no saves either. Skill upgrades still use one shared three-tier template for every hero, rather than the planned 180 hero-specific upgrades; the art is 2D vector shapes and single-glyph emblems.
+Xianting remains an offline 3v3 bot-match game: Play online launches the single-player match in your browser, not online multiplayer. There are no accounts, voice, music, or save interface; the short sound effects are synthesized by the project and the browser version has no saves either. Skill upgrades still use one shared three-tier template for every hero, rather than the planned 180 hero-specific upgrades; the art is 2D vector shapes and single-glyph emblems.
 
 Game design, code, and art are original project work. The interface font is Noto Sans SC, under the SIL Open Font License 1.1.

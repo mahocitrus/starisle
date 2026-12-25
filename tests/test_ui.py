@@ -208,6 +208,16 @@ class HeadlessUITests(unittest.TestCase):
         self.assertAlmostEqual(top + view_h, WORLD_H)
         app.draw()
 
+    def test_audio_manager_loads_original_clips(self):
+        app = App(web=True, web_size=(640, 360))
+        self.assertTrue(app.audio.enabled, app.audio.error)
+        self.assertIn("ui_confirm", app.audio.sounds)
+        self.assertIn("cast_line", app.audio.sounds)
+        self.assertIn("hit_hero", app.audio.sounds)
+        for cue in ("ui_move", "ui_confirm", "basic", "cast_line", "hit_hero", "victory"):
+            app.audio.play(cue)
+        app.audio.stop()
+
 
 if __name__ == "__main__":
     unittest.main()
