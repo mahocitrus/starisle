@@ -266,6 +266,21 @@ class HeadlessUITests(unittest.TestCase):
         app.handle_input(frame(pressed={"START"}), 0.016)
         self.assertFalse(app.pause_open)
 
+    def test_result_x_toggles_full_scoreboard(self):
+        app = App()
+        g = Game(["lan", "zheng", "pan"], ["heng", "ya", "cen"], human_slot=0, seed=1)
+        g.time = 123.0
+        g.finish(0, "core")
+        app.game = g
+        app.scene = "game"
+        app.result_page = 0
+        app.draw()
+        app.handle_input(frame(pressed={"X"}), 0.016)
+        self.assertEqual(app.result_page, 1)
+        app.draw()
+        app.handle_input(frame(pressed={"X"}), 0.016)
+        self.assertEqual(app.result_page, 0)
+
     def test_result_buttons_and_window_scaling(self):
         app = App()
         g = Game(["pan", "zheng", "che"], ["heng", "ya", "cen"], human_slot=None, seed=1)

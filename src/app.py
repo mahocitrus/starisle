@@ -182,6 +182,7 @@ class App:
         self.upgrade_options: list[dict] | None = None
         self.upgrade_selected = 0
         self.result_timer = 0.0
+        self.result_page = 0
         self.pause_open = False
         self.pause_selected = 0
         self.shop_open = False
@@ -521,6 +522,7 @@ class App:
         self.upgrade_options = None
         self.upgrade_selected = 0
         self.result_timer = 0.0
+        self.result_page = 0
         self.pause_open = False
         self.pause_selected = 0
         self.shop_open = False
@@ -1014,6 +1016,10 @@ class App:
         assert g is not None
         if g.over:
             # Two large result buttons: rematch (A) / title (B).
+            if "X" in inp.pressed:
+                self.result_page = 1 - self.result_page
+                self.audio.play("ui_confirm")
+                return
             if "A" in inp.pressed or (inp.click is not None and pygame.Rect(286, 560, 186, 52).collidepoint(inp.click)):
                 self.audio.play("ui_confirm")
                 self.start_draft()
@@ -1065,7 +1071,10 @@ class App:
         elif self.scene == "game":
             self._draw_game()
             if self.game is not None and self.game.over:
-                self._draw_result()
+                if self.result_page == 1:
+                    self._draw_scoreboard()
+                else:
+                    self._draw_result()
             elif self.pause_open:
                 if self.shop_open:
                     self._draw_shop_overlay()
@@ -1139,7 +1148,7 @@ class App:
         for line in controls:
             self._draw_text(s, line, 18, MUTED, (CANVAS_W // 2, y), False, "center")
             y += 25
-        self._draw_text(s, "v0.16 · 英雄档案 · 连杀赏金／极速对决／装备双分支／专属质变 · 队友与对手由 bot 控制", 16, "#7896A8", (CANVAS_W // 2, 700), False, "center")
+        self._draw_text(s, "v0.17 · 全队数据 / 英雄档案 / 极速对决 / 装备双分支 / 连杀赏金 · 队友与对手由 bot 控制", 16, "#7896A8", (CANVAS_W // 2, 700), False, "center")
 
     def _hero_emblem(self, surf: pygame.Surface, cx: int, cy: int, r: int, key: str, ring=None, dim: bool = False) -> None:
         data = HEROES[key]
@@ -2025,13 +2034,71 @@ class App:
         self._draw_text(s, "返回标题  B", 21, TEXT, btn2.center, True, "center")
         self._draw_text(
             s,
-            f"难度 {DIFFICULTY_LABELS.get(g.difficulty, '标准')}{' · 训练场' if g.practice else (' · 极速对决' if g.blitz else '')} · 对局时间 {g.time:04.1f}s · 所有队友与对手均由 bot 控制",
+            f"难度 {DIFFICULTY_LABELS.get(g.difficulty, '标准')}{' · 训练场' if g.practice else (' · 极速对决' if g.blitz else '')} · 对局时间 {g.time:04.1f}s · X 查看全队数据",
             15,
             MUTED,
             (CANVAS_W // 2, 650),
             False,
             "center",
         )
+
+    def _draw_scoreboard(self) -> None:
+        s = self.canvas
+        g = self.game
+        assert g is not None
+        shade = pygame.Surface((CANVAS_W, CANVAS_H), pygame.SRCALPHA)
+        shade.fill((3, 9, 14, 228))
+        s.blit(shade, (0, 0))
+        self._draw_text(s, "全队数据", 54, GOLD_LIGHT, (CANVAS_W // 2, 64), True, "center")
+        if g.winner is None:
+            sub = "平局 · 双方核心与门塔状态相同"
+        else:
+            sub = f"{'蓝方' if g.winner == 0 else '红方'}胜利 · {'击破核心' if g.reason == 'core' else '时间到结算'}"
+        self._draw_text(s, sub, 20, TEXT, (CANVAS_W // 2, 108), False, "center")
+        mvp = max(g.heroes, key=lambda h: h.damage_done + h.kills * 500 + h.assists * 150)
+        self._draw_text(
+            s,
+            f"MVP · {mvp.name} · 伤害 {int(mvp.damage_done)} · 击败 {mvp.kills} · 助攻 {mvp.assists}",
+            17, GOLD_LIGHT, (CANVAS_W // 2, 140), True, "center",
+        )
+        columns = [("击败", 470), ("阵亡", 540), ("助攻", 610), ("伤害", 720), ("金币", 830)]
+        self._draw_text(s, "英雄", 15, MUTED, (116, 178), False)
+        for label, x in columns:
+            self._draw_text(s, label, 15, MUTED, (x, 178), False, "center")
+        y = 198
+        for hero in g.heroes:
+            row = pygame.Rect(70, y, 820, 50)
+            is_human = hero is g.human
+            team_col = COLOR_FOR_TEAM[hero.team]
+            self._panel(s, row, fill="#163242" if is_human else "#0E1C26", outline=GOLD if is_human else LINE_BRIGHT,
+                        radius=12, width=2 if is_human else 1)
+            pygame.draw.circle(s, team_col, (92, y + 25), 10)
+            self._draw_text(s, hero.name, 14, "#071018", (92, y + 25), True, "center")
+            name = f"{hero.name} · {hero.title}" + ("  你" if is_human else "")
+            self._draw_text(s, name, 19, TEXT, (116, y + 5), True)
+            self._draw_text(s, f"Lv.{hero.level} · 装备 {len(hero.items)}/6", 13, MUTED, (116, y + 29), False)
+            for value, x, col in (
+                (str(hero.kills), 470, team_col),
+                (str(hero.deaths), 540, TEXT),
+                (str(hero.assists), 610, GOLD_LIGHT),
+                (str(int(hero.damage_done)), 720, TEXT),
+                (str(int(hero.gold)), 830, GOLD_LIGHT),
+            ):
+                self._draw_text(s, value, 20, col, (x, y + 25), True, "center")
+            y += 58
+        blue_kills = sum(h.kills for h in g.blue_heroes)
+        red_kills = sum(h.kills for h in g.red_heroes)
+        blue_damage = sum(h.damage_done for h in g.blue_heroes)
+        red_damage = sum(h.damage_done for h in g.red_heroes)
+        self._draw_text(
+            s,
+            f"蓝方：击败 {blue_kills} · 伤害 {int(blue_damage)}      红方：击败 {red_kills} · 伤害 {int(red_damage)}",
+            16, MUTED, (CANVAS_W // 2, 564), False, "center",
+        )
+        pygame.draw.rect(s, rgb("#08121B"), pygame.Rect(0, 634, CANVAS_W, 86))
+        pygame.draw.line(s, rgb("#36566A"), (0, 634), (CANVAS_W, 634), 2)
+        self._draw_text(s, "X 返回战局总览 · A 再来一局 · B 返回标题", 19, GOLD_LIGHT, (CANVAS_W // 2, 654), True, "center")
+        self._draw_text(s, "伤害统计包含对英雄、小兵、野怪、Boss 与建筑的实际结算", 14, MUTED, (CANVAS_W // 2, 682), False, "center")
 
     # ------------------------------------------------------------ presentation
     def present(self) -> None:
