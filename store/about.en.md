@@ -34,6 +34,8 @@ Welcome to Xianting — a fifteen-minute 3v3 single-player MOBA of twin-lane res
 
 **New in v0.16.0:** press Y on the hero-choice screen to open the Hero Dossier: see the candidate's passive, each skill's cooldown and effect summary, and the names of its tier-three transformations; ←/→ cycles candidates.
 
+**v0.16.1:** a Store scan retry patch with the same gameplay as v0.16.0.
+
 ## How a match unfolds
 
 A pick-and-ban draft uses all ten heroes: after alternating bans and picks, choose which of Blue's three drafted heroes to control; bots play the other two.
