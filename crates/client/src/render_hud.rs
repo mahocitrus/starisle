@@ -2,7 +2,7 @@ use raylib::prelude::*;
 use xianting_sim::hero::hero_spec;
 use xianting_sim::input::{PadInputProcessor, UpgradeChoice};
 use xianting_sim::map::{Lane, Team};
-use xianting_sim::world::{MatchOutcome, SimWorld, TICK_RATE};
+use xianting_sim::world::{MatchOutcome, SimWorld, LEVEL_XP, MAX_LEVEL, TICK_RATE};
 
 use crate::i18n::{hero_name, Lang, UiFont};
 use crate::render_entities::{
@@ -342,8 +342,8 @@ fn draw_player_badge(
     font: &UiFont,
     lang: Lang,
 ) {
-    let bw = if compact { 146 } else { 216 };
-    let bh = if compact { 35 } else { 48 };
+    let bw = if compact { 152 } else { 222 };
+    let bh = if compact { 48 } else { 64 };
     let bx = 6;
     let by = 4;
 
@@ -361,6 +361,7 @@ fn draw_player_badge(
         font.draw_text(&sp, bx + bw - spw, by + 4, fs, Color::BLACK);
     }
 
+    // HP bar
     let bar_x = bx + 6;
     let bar_y = by + if compact { 19 } else { 24 };
     let bar_w = bw - 12;
@@ -376,6 +377,33 @@ fn draw_player_badge(
     let hfs = if compact { 10 } else { 12 };
     let htw = font.measure_text(&hp_txt, hfs);
     font.draw_text(&hp_txt, bar_x + (bar_w - htw) / 2, bar_y + (bar_h - hfs) / 2, hfs, Color::BLACK);
+
+    // XP progress bar right below HP bar
+    let xp_y = bar_y + bar_h + if compact { 3 } else { 5 };
+    let xp_h = if compact { 10 } else { 13 };
+    d.draw_rectangle(bar_x, xp_y, bar_w, xp_h, Color::new(22, 26, 38, 240));
+    let (xp_ratio, xp_txt, xp_col) = if h.level >= MAX_LEVEL {
+        (1.0f32, "XP MAX".to_string(), Color::new(240, 198, 72, 255))
+    } else {
+        let prev = LEVEL_XP[(h.level.saturating_sub(1)) as usize];
+        let next = LEVEL_XP[h.level as usize];
+        let cur = (h.xp - prev).max(0.0);
+        let need = (next - prev).max(1.0);
+        (
+            (cur / need).clamp(0.0, 1.0),
+            format!("XP {}/{}", cur.floor() as i32, need as i32),
+            Color::new(98, 166, 255, 255),
+        )
+    };
+    let xp_fill = ((bar_w as f32) * xp_ratio) as i32;
+    d.draw_rectangle(bar_x, xp_y, xp_fill, xp_h, xp_col);
+    if xp_fill > 2 {
+        d.draw_rectangle(bar_x, xp_y, xp_fill, 2, Color::new(255, 255, 255, 70));
+    }
+    let xfs = if compact { 9 } else { 11 };
+    let xtw = font.measure_text(&xp_txt, xfs);
+    let xp_txt_col = if h.level >= MAX_LEVEL { Color::BLACK } else { Color::RAYWHITE };
+    font.draw_text(&xp_txt, bar_x + (bar_w - xtw) / 2, xp_y + (xp_h - xfs) / 2, xfs, xp_txt_col);
 }
 
 fn draw_minimap(
