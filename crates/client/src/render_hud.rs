@@ -5,6 +5,7 @@ use xianting_sim::map::{Lane, Team};
 use xianting_sim::world::{MatchOutcome, SimWorld, LEVEL_XP, MAX_LEVEL, TICK_RATE};
 
 use crate::i18n::{hero_name, Lang, UiFont};
+use crate::pixel_art::draw_pixel_panel;
 use crate::render_entities::{
     VfxState, COLOR_RANGE_ATTACK, COLOR_RANGE_S1, COLOR_RANGE_S2, COLOR_RANGE_S3,
 };
@@ -19,6 +20,7 @@ pub fn draw_hud(
     player_idx: usize,
     pad: &PadInputProcessor,
     show_overlay_menu: bool,
+    sfx_muted: bool,
     cam_rect: (f32, f32, f32, f32),
     sw: i32,
     sh: i32,
@@ -30,7 +32,7 @@ pub fn draw_hud(
 
     draw_top_scoreboard(d, world, sw, compact, font, lang);
     draw_minimap(d, world, player_idx, cam_rect, sw, compact);
-    draw_player_badge(d, h, compact, font, lang);
+    draw_player_badge(d, h, sfx_muted, compact, font, lang);
 
     // Event Toast Banner
     if vfx.banner_timer > 0.0 && !vfx.banner_text.is_empty() {
@@ -129,8 +131,7 @@ pub fn draw_hud(
         let ph = if compact { 82 } else { 116 };
         let px = (sw - pw) / 2;
         let py = deck_top - ph - 8;
-        d.draw_rectangle(px, py, pw, ph, Color::new(14, 20, 30, 244));
-        d.draw_rectangle_lines(px, py, pw, ph, Color::GOLD);
+        draw_pixel_panel(d, px, py, pw, ph, Color::new(14, 20, 30, 244), Color::GOLD);
 
         let left_col = if popup.selected == Some(UpgradeChoice::Left) {
             Color::GOLD
@@ -192,12 +193,11 @@ pub fn draw_hud(
 
     // Non-Pausing Overlay Menu
     if show_overlay_menu {
-        let mw = if compact { 280 } else { 392 };
-        let mh = if compact { 106 } else { 148 };
+        let mw = if compact { 286 } else { 404 };
+        let mh = if compact { 126 } else { 174 };
         let mx = (sw - mw) / 2;
-        let my = if compact { 48 } else { 68 };
-        d.draw_rectangle(mx, my, mw, mh, Color::new(12, 16, 24, 238));
-        d.draw_rectangle_lines(mx, my, mw, mh, Color::SKYBLUE);
+        let my = if compact { 46 } else { 66 };
+        draw_pixel_panel(d, mx, my, mw, mh, Color::new(12, 16, 24, 240), Color::SKYBLUE);
         let fs = if compact { 13 } else { 16 };
         let step = if compact { 19 } else { 26 };
         match lang {
@@ -206,14 +206,18 @@ pub fn draw_hud(
                 font.draw_text("1/2/3 或 Select：切换操控英雄", mx + 14, my + 8 + step, fs, Color::RAYWHITE);
                 font.draw_text("R：同阵容重开 | M：返回主菜单", mx + 14, my + 8 + step * 2, fs, Color::GOLD);
                 font.draw_text("T：切换语言（中文 / EN）", mx + 14, my + 8 + step * 3, fs, Color::new(112, 236, 178, 255));
-                font.draw_text("Esc / Start：关闭菜单", mx + 14, my + 8 + step * 4, fs, Color::LIGHTGRAY);
+                let sfx_txt = if sfx_muted { "V：开启音效（当前静音）" } else { "V：静音 / 开启音效" };
+                font.draw_text(sfx_txt, mx + 14, my + 8 + step * 4, fs, Color::new(255, 206, 112, 255));
+                font.draw_text("Esc / Start：关闭菜单", mx + 14, my + 8 + step * 5, fs, Color::LIGHTGRAY);
             }
             Lang::En => {
                 font.draw_text("MENU (LIVE - NO PAUSE)", mx + 14, my + 8, fs, Color::SKYBLUE);
                 font.draw_text("1/2/3 or Select: Switch Hero", mx + 14, my + 8 + step, fs, Color::RAYWHITE);
                 font.draw_text("R: Rematch | M: Main Menu / BP", mx + 14, my + 8 + step * 2, fs, Color::GOLD);
                 font.draw_text("T: Switch Language (ZH / EN)", mx + 14, my + 8 + step * 3, fs, Color::new(112, 236, 178, 255));
-                font.draw_text("Esc / Start: Close Overlay", mx + 14, my + 8 + step * 4, fs, Color::LIGHTGRAY);
+                let sfx_txt = if sfx_muted { "V: Unmute SFX (Muted)" } else { "V: Mute / Unmute SFX" };
+                font.draw_text(sfx_txt, mx + 14, my + 8 + step * 4, fs, Color::new(255, 206, 112, 255));
+                font.draw_text("Esc / Start: Close Overlay", mx + 14, my + 8 + step * 5, fs, Color::LIGHTGRAY);
             }
         }
     }
@@ -241,8 +245,7 @@ pub fn draw_hud(
         let tw = font.measure_text(msg, fs);
         let bw = tw + 36;
         let bh = if compact { 40 } else { 54 };
-        d.draw_rectangle((sw - bw) / 2, sh / 2 - bh / 2, bw, bh, Color::new(12, 16, 24, 240));
-        d.draw_rectangle_lines((sw - bw) / 2, sh / 2 - bh / 2, bw, bh, col);
+        draw_pixel_panel(d, (sw - bw) / 2, sh / 2 - bh / 2, bw, bh, Color::new(12, 16, 24, 242), col);
         font.draw_text(msg, (sw - tw) / 2, sh / 2 - fs / 2, fs, col);
     }
 }
@@ -286,8 +289,7 @@ fn draw_top_scoreboard(
     let px = (sw - pw) / 2;
     let py = 4;
 
-    d.draw_rectangle(px, py, pw, ph, Color::new(14, 20, 28, 224));
-    d.draw_rectangle_lines(px, py, pw, ph, Color::new(112, 134, 158, 210));
+    draw_pixel_panel(d, px, py, pw, ph, Color::new(14, 20, 28, 228), Color::new(112, 134, 158, 220));
 
     let fs = if compact { 13 } else { 17 };
     let ty = py + (ph - fs) / 2;
@@ -330,14 +332,14 @@ fn draw_top_scoreboard(
     } else {
         Color::new(238, 198, 96, 255)
     };
-    d.draw_rectangle(bpx, bpy, bpw, bph, Color::new(20, 16, 28, 215));
-    d.draw_rectangle_lines(bpx, bpy, bpw, bph, Color::new(bcol.r, bcol.g, bcol.b, 180));
+    draw_pixel_panel(d, bpx, bpy, bpw, bph, Color::new(20, 16, 28, 220), Color::new(bcol.r, bcol.g, bcol.b, 195));
     font.draw_text(&boss_tag, bpx + 7, bpy + (bph - bfs) / 2, bfs, bcol);
 }
 
 fn draw_player_badge(
     d: &mut RaylibDrawHandle<'_>,
     h: &xianting_sim::world::HeroEntity,
+    sfx_muted: bool,
     compact: bool,
     font: &UiFont,
     lang: Lang,
@@ -347,8 +349,7 @@ fn draw_player_badge(
     let bx = 6;
     let by = 4;
 
-    d.draw_rectangle(bx, by, bw, bh, Color::new(14, 20, 28, 224));
-    d.draw_rectangle_lines(bx, by, bw, bh, Color::new(72, 224, 174, 205));
+    draw_pixel_panel(d, bx, by, bw, bh, Color::new(14, 20, 28, 228), Color::new(72, 224, 174, 215));
 
     let fs = if compact { 12 } else { 16 };
     let head = format!("{} Lv.{}  {}/{}", hero_name(h.id, lang), h.level, h.kills, h.deaths);
@@ -404,6 +405,18 @@ fn draw_player_badge(
     let xtw = font.measure_text(&xp_txt, xfs);
     let xp_txt_col = if h.level >= MAX_LEVEL { Color::BLACK } else { Color::RAYWHITE };
     font.draw_text(&xp_txt, bar_x + (bar_w - xtw) / 2, xp_y + (xp_h - xfs) / 2, xfs, xp_txt_col);
+
+    if sfx_muted {
+        let m_lbl = match lang {
+            Lang::Zh => "静音 [V]",
+            Lang::En => "MUTE [V]",
+        };
+        let mfs = if compact { 10 } else { 12 };
+        let mw = font.measure_text(m_lbl, mfs) + 10;
+        let my = by + bh + 3;
+        draw_pixel_panel(d, bx, my, mw, mfs + 4, Color::new(48, 20, 24, 225), Color::new(240, 98, 98, 220));
+        font.draw_text(m_lbl, bx + 5, my + 2, mfs, Color::new(255, 168, 168, 255));
+    }
 }
 
 fn draw_minimap(
@@ -423,8 +436,7 @@ fn draw_minimap(
 
     let to_mm = |x: f32, y: f32| Vector2::new(mx + x * sx, my + y * sy);
 
-    d.draw_rectangle(mx as i32 - 2, my as i32 - 2, mw as i32 + 4, mh as i32 + 4, Color::new(10, 16, 22, 222));
-    d.draw_rectangle_lines(mx as i32 - 2, my as i32 - 2, mw as i32 + 4, mh as i32 + 4, Color::new(118, 144, 164, 210));
+    draw_pixel_panel(d, mx as i32 - 2, my as i32 - 2, mw as i32 + 4, mh as i32 + 4, Color::new(10, 16, 22, 228), Color::new(118, 144, 164, 220));
 
     let poly = world.map.arena_polygon();
     let center = to_mm(world.map.width * 0.5, world.map.height * 0.5);
@@ -528,8 +540,7 @@ fn draw_bottom_skill_deck(
     let start_x = (sw - total_w) / 2;
     let top_y = sh - card_h - 6;
 
-    d.draw_rectangle(start_x - 6, top_y - 4, total_w + 12, card_h + 8, Color::new(12, 18, 26, 208));
-    d.draw_rectangle_lines(start_x - 6, top_y - 4, total_w + 12, card_h + 8, Color::new(82, 102, 124, 180));
+    draw_pixel_panel(d, start_x - 6, top_y - 4, total_w + 12, card_h + 8, Color::new(12, 18, 26, 222), Color::new(96, 120, 146, 205));
 
     let atk_bg = if h.show_all_ranges {
         Color::new(72, 62, 24, 240)

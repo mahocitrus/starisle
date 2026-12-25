@@ -3,9 +3,10 @@ use xianting_sim::hero::{effective_skill_range, HeroId};
 use xianting_sim::map::Team;
 use xianting_sim::math::Vec2;
 use xianting_sim::targeting::TargetId;
-use xianting_sim::world::{HeroEntity, SimWorld, SummonKind, TelegraphShape, TowerKind, ZoneKind, OUTER_TOWER_SHIELD_END_TICK};
+use xianting_sim::world::{HeroEntity, SimWorld, TelegraphShape, TowerKind, ZoneKind, OUTER_TOWER_SHIELD_END_TICK};
 
 use crate::i18n::{Lang, UiFont};
+use crate::pixel_art::PixelAtlas;
 
 pub const COLOR_RANGE_ATTACK: Color = Color::new(255, 224, 118, 235);
 pub const COLOR_RANGE_S1: Color = Color::new(66, 214, 255, 235);
@@ -38,13 +39,24 @@ pub struct RingVfx {
     pub max_life: f32,
 }
 
+pub struct PixelParticle {
+    pub pos: Vec2,
+    pub vel: Vec2,
+    pub color: Color,
+    pub size: f32,
+    pub life: f32,
+    pub max_life: f32,
+}
+
 pub struct VfxState {
     pub texts: Vec<FloatingText>,
     pub beams: Vec<BeamVfx>,
     pub rings: Vec<RingVfx>,
+    pub particles: Vec<PixelParticle>,
     pub banner_text: String,
     pub banner_color: Color,
     pub banner_timer: f32,
+    rng_state: u32,
 }
 
 impl Default for VfxState {
@@ -53,14 +65,47 @@ impl Default for VfxState {
             texts: Vec::with_capacity(48),
             beams: Vec::with_capacity(24),
             rings: Vec::with_capacity(16),
+            particles: Vec::with_capacity(96),
             banner_text: String::new(),
             banner_color: Color::GOLD,
             banner_timer: 0.0,
+            rng_state: 0x1357_9BDF,
         }
     }
 }
 
 impl VfxState {
+    fn next_f32(&mut self) -> f32 {
+        let mut x = self.rng_state;
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        self.rng_state = x;
+        (x & 0xFFFF) as f32 / 65535.0
+    }
+
+    /// Spawns a crisp retro burst of square pixel sparks.
+    pub fn spawn_burst(&mut self, pos: Vec2, color: Color, count: usize, speed: f32) {
+        if self.particles.len() > 140 {
+            return;
+        }
+        for i in 0..count {
+            let angle = (i as f32 / count.max(1) as f32) * std::f32::consts::TAU
+                + (self.next_f32() - 0.5) * 0.55;
+            let spd = speed * (0.45 + self.next_f32() * 0.75);
+            let life = 0.22 + self.next_f32() * 0.24;
+            let size = if self.next_f32() > 0.5 { 6.0 } else { 4.0 };
+            self.particles.push(PixelParticle {
+                pos,
+                vel: Vec2::new(angle.cos() * spd, angle.sin() * spd),
+                color,
+                size,
+                life,
+                max_life: life,
+            });
+        }
+    }
+
     pub fn update(&mut self, dt: f32) {
         for ft in &mut self.texts {
             ft.life -= dt;
@@ -77,6 +122,13 @@ impl VfxState {
             r.life -= dt;
         }
         self.rings.retain(|r| r.life > 0.0);
+
+        for p in &mut self.particles {
+            p.life -= dt;
+            p.pos = p.pos.add(p.vel.scale(dt));
+            p.vel = p.vel.scale(0.92);
+        }
+        self.particles.retain(|p| p.life > 0.0);
 
         if self.banner_timer > 0.0 {
             self.banner_timer = (self.banner_timer - dt).max(0.0);
@@ -105,6 +157,7 @@ pub fn draw_world_entities<T: RaylibDraw>(
     m: &mut T,
     world: &SimWorld,
     vfx: &VfxState,
+    pixel_art: &PixelAtlas,
     player_hero_idx: usize,
     time: f32,
     min_x: f32,
@@ -162,6 +215,7 @@ pub fn draw_world_entities<T: RaylibDraw>(
         } else {
             Color::new(46, 52, 68, 225)
         };
+        m.draw_rectangle(r.x as i32 - 2, r.y as i32 - 2, r.w as i32 + 4, r.h as i32 + 4, ink);
         m.draw_rectangle(r.x as i32, r.y as i32, r.w as i32, r.h as i32, fill);
         m.draw_rectangle_lines(r.x as i32, r.y as i32, r.w as i32, r.h as i32, Color::new(220, 234, 255, 220));
     }
@@ -234,15 +288,15 @@ pub fn draw_world_entities<T: RaylibDraw>(
         if ph.upgrades[2].is_unlocked() { m.draw_circle_lines(ph.pos.x as i32, ph.pos.y as i32, s3_r, COLOR_RANGE_S3); }
     }
 
-    // 4. Gate Towers (crenellated 2.5D watchtowers with glowing top orb)
+    // 4. Gate Towers (pixel-art watchtowers)
     for t in &world.towers {
-        if !t.alive || !in_view(t.pos, t.radius + 45.0, min_x, max_x, min_y, max_y) {
+        if !t.alive || !in_view(t.pos, t.radius + 55.0, min_x, max_x, min_y, max_y) {
             continue;
         }
-        let (team_col, orb_col) = if t.team == Team::Blue {
-            (Color::new(56, 148, 248, 255), Color::new(142, 232, 255, 255))
+        let team_col = if t.team == Team::Blue {
+            Color::new(56, 148, 248, 255)
         } else {
-            (Color::new(232, 72, 76, 255), Color::new(255, 168, 132, 255))
+            Color::new(232, 72, 76, 255)
         };
         if ph.alive && ph.pos.dist(t.pos) < t.attack_range + 150.0 {
             m.draw_circle_lines(
@@ -252,30 +306,18 @@ pub fn draw_world_entities<T: RaylibDraw>(
                 Color::new(team_col.r, team_col.g, team_col.b, 85),
             );
         }
-        m.draw_ellipse(t.pos.x as i32, (t.pos.y + 18.0) as i32, t.radius + 8.0, 15.0, Color::new(16, 24, 18, 125));
-        m.draw_circle(t.pos.x as i32, (t.pos.y + 6.0) as i32, t.radius + 2.0, ink);
-        m.draw_circle(t.pos.x as i32, (t.pos.y + 6.0) as i32, t.radius - 1.0, Color::new(132, 138, 146, 255));
-        m.draw_rectangle((t.pos.x - 22.0) as i32, (t.pos.y - 32.0) as i32, 44, 42, ink);
-        m.draw_rectangle((t.pos.x - 19.0) as i32, (t.pos.y - 29.0) as i32, 38, 36, Color::new(178, 184, 192, 255));
-        m.draw_rectangle((t.pos.x - 9.0) as i32, (t.pos.y - 16.0) as i32, 18, 22, team_col);
-        for bx in [-22.0, -6.0, 10.0] {
-            m.draw_rectangle((t.pos.x + bx) as i32, (t.pos.y - 38.0) as i32, 12, 10, ink);
-            m.draw_rectangle((t.pos.x + bx + 2.0) as i32, (t.pos.y - 36.0) as i32, 8, 6, Color::new(204, 210, 218, 255));
-        }
-        let bob = (time * 3.5 + t.pos.x * 0.01).sin() * 3.5;
-        m.draw_circle(t.pos.x as i32, (t.pos.y - 46.0 + bob) as i32, 11.0, ink);
-        m.draw_circle(t.pos.x as i32, (t.pos.y - 46.0 + bob) as i32, 8.5, team_col);
-        m.draw_circle((t.pos.x - 2.0) as i32, (t.pos.y - 48.0 + bob) as i32, 3.5, orb_col);
+        m.draw_ellipse(t.pos.x as i32, (t.pos.y + 18.0) as i32, t.radius + 10.0, 15.0, Color::new(14, 22, 16, 130));
+        pixel_art.draw_tower(t.team, t.pos.x, t.pos.y - 18.0, 2.35, Color::WHITE);
 
         if t.kind == TowerKind::Outer && world.tick < OUTER_TOWER_SHIELD_END_TICK {
-            m.draw_circle_lines(t.pos.x as i32, t.pos.y as i32, t.radius + 10.0, Color::new(255, 226, 118, 210));
+            m.draw_circle_lines(t.pos.x as i32, t.pos.y as i32, t.radius + 12.0, Color::new(255, 226, 118, 220));
         }
-        draw_hp_bar(m, t.pos.x, t.pos.y - 66.0, 68.0, t.hp / t.max_hp, 0.0, team_col, None);
+        draw_hp_bar(m, t.pos.x, t.pos.y - 72.0, 68.0, t.hp / t.max_hp, 0.0, team_col, None);
     }
 
     // 4b. Summons (Kui Turrets & BombBots)
     for sm in &world.summons {
-        if !sm.alive || !in_view(sm.pos, sm.radius + 20.0, min_x, max_x, min_y, max_y) {
+        if !sm.alive || !in_view(sm.pos, sm.radius + 24.0, min_x, max_x, min_y, max_y) {
             continue;
         }
         let col = if sm.team == Team::Blue {
@@ -283,135 +325,84 @@ pub fn draw_world_entities<T: RaylibDraw>(
         } else {
             Color::new(255, 108, 92, 255)
         };
-        match sm.kind {
-            SummonKind::Turret => {
-                m.draw_circle(sm.pos.x as i32, sm.pos.y as i32, sm.radius + 2.0, ink);
-                m.draw_circle(sm.pos.x as i32, sm.pos.y as i32, sm.radius - 1.0, Color::new(160, 174, 192, 255));
-                m.draw_circle(sm.pos.x as i32, sm.pos.y as i32, 8.0, col);
-            }
-            SummonKind::BombBot | SummonKind::MiniBot => {
-                m.draw_circle(sm.pos.x as i32, sm.pos.y as i32, sm.radius + 2.0, ink);
-                m.draw_circle(sm.pos.x as i32, sm.pos.y as i32, sm.radius - 1.0, Color::ORANGE);
-                m.draw_circle(sm.pos.x as i32, sm.pos.y as i32, 4.5, col);
-            }
-        }
-        draw_hp_bar(m, sm.pos.x, sm.pos.y - sm.radius - 12.0, 34.0, sm.hp / sm.max_hp, 0.0, col, None);
+        m.draw_ellipse(sm.pos.x as i32, (sm.pos.y + 10.0) as i32, sm.radius + 2.0, 6.0, Color::new(14, 20, 16, 120));
+        pixel_art.draw_summon(sm.team, sm.kind, sm.pos.x, sm.pos.y - 2.0, 36.0, sm.team == Team::Red, Color::WHITE);
+        draw_hp_bar(m, sm.pos.x, sm.pos.y - sm.radius - 14.0, 34.0, sm.hp / sm.max_hp, 0.0, col, None);
     }
 
-    // 5. Team Cores (grand sanctuary crystal monuments)
+    // 5. Team Cores (pixel-art crystal monuments)
     for c in &world.cores {
-        if !c.alive || !in_view(c.pos, c.radius + 55.0, min_x, max_x, min_y, max_y) {
+        if !c.alive || !in_view(c.pos, c.radius + 65.0, min_x, max_x, min_y, max_y) {
             continue;
         }
-        let (col, glow) = if c.team == Team::Blue {
-            (Color::new(66, 176, 255, 255), Color::new(178, 240, 255, 255))
+        let col = if c.team == Team::Blue {
+            Color::new(66, 176, 255, 255)
         } else {
-            (Color::new(246, 86, 88, 255), Color::new(255, 186, 158, 255))
+            Color::new(246, 86, 88, 255)
         };
-        m.draw_ellipse(c.pos.x as i32, (c.pos.y + 22.0) as i32, c.radius + 10.0, 20.0, Color::new(14, 20, 24, 130));
-        m.draw_circle(c.pos.x as i32, c.pos.y as i32, c.radius + 2.0, ink);
-        m.draw_circle(c.pos.x as i32, c.pos.y as i32, c.radius - 2.0, Color::new(124, 134, 146, 255));
-        m.draw_circle(c.pos.x as i32, c.pos.y as i32, c.radius - 11.0, Color::new(52, 62, 76, 255));
-        let bob = (time * 2.8).sin() * 4.0;
-        let cy = c.pos.y - 16.0 + bob;
-        let top = Vector2::new(c.pos.x, cy - 30.0);
-        let right = Vector2::new(c.pos.x + 22.0, cy);
-        let bot = Vector2::new(c.pos.x, cy + 26.0);
-        let left = Vector2::new(c.pos.x - 22.0, cy);
-        m.draw_triangle(top, left, right, col);
-        m.draw_triangle(bot, right, left, Color::new(col.r.saturating_sub(35), col.g.saturating_sub(35), col.b.saturating_sub(20), 255));
-        m.draw_triangle(top, left, Vector2::new(c.pos.x, cy), glow);
-        m.draw_line_ex(top, right, 2.5, ink);
-        m.draw_line_ex(right, bot, 2.5, ink);
-        m.draw_line_ex(bot, left, 2.5, ink);
-        m.draw_line_ex(left, top, 2.5, ink);
+        let bob = (time * 2.8).sin() * 3.5;
+        m.draw_ellipse(c.pos.x as i32, (c.pos.y + 24.0) as i32, c.radius + 14.0, 20.0, Color::new(14, 20, 24, 135));
+        pixel_art.draw_core(c.team, c.pos.x, c.pos.y - 12.0 + bob, 2.45, Color::WHITE);
 
         if !world.is_core_vulnerable(c.team) {
-            m.draw_circle_lines(c.pos.x as i32, c.pos.y as i32, c.radius + 11.0, Color::new(255, 232, 118, 230));
-            m.draw_circle_lines(c.pos.x as i32, c.pos.y as i32, c.radius + 14.0, Color::new(255, 232, 118, 120));
+            m.draw_circle_lines(c.pos.x as i32, c.pos.y as i32, c.radius + 12.0, Color::new(255, 232, 118, 235));
+            m.draw_circle_lines(c.pos.x as i32, c.pos.y as i32, c.radius + 15.0, Color::new(255, 232, 118, 125));
         }
-        draw_hp_bar(m, c.pos.x, c.pos.y - c.radius - 26.0, 88.0, c.hp / c.max_hp, 0.0, col, None);
+        draw_hp_bar(m, c.pos.x, c.pos.y - c.radius - 30.0, 88.0, c.hp / c.max_hp, 0.0, col, None);
     }
 
-    // 6. Minions (chunky inked little soldiers)
+    // 6. Minions (16-bit pixel soldiers)
     for (idx, mn) in world.minions.iter().enumerate() {
-        if !mn.alive || !in_view(mn.pos, mn.radius + 16.0, min_x, max_x, min_y, max_y) {
+        if !mn.alive || !in_view(mn.pos, mn.radius + 22.0, min_x, max_x, min_y, max_y) {
             continue;
         }
-        let bob = (time * 9.0 + idx as f32).sin().abs() * 2.5;
+        let bob = ((time * 9.0 + idx as f32).sin().abs() * 3.0).round();
         let col = if mn.team == Team::Blue {
             Color::new(72, 168, 255, 255)
         } else {
             Color::new(238, 86, 86, 255)
         };
-        let dir_x = if mn.team == Team::Blue { 1.0 } else { -1.0 };
-        m.draw_ellipse(mn.pos.x as i32, (mn.pos.y + 8.0) as i32, mn.radius, 5.5, Color::new(16, 24, 16, 110));
-        m.draw_circle(mn.pos.x as i32, (mn.pos.y - bob) as i32, mn.radius + 1.5, ink);
-        m.draw_circle(mn.pos.x as i32, (mn.pos.y - bob) as i32, mn.radius - 0.5, col);
-        m.draw_circle((mn.pos.x + dir_x * 4.0) as i32, (mn.pos.y - 3.0 - bob) as i32, 4.5, Color::new(238, 242, 248, 255));
-        m.draw_circle((mn.pos.x + dir_x * 9.0) as i32, (mn.pos.y + 1.0 - bob) as i32, 5.0, ink);
-        m.draw_circle((mn.pos.x + dir_x * 9.0) as i32, (mn.pos.y + 1.0 - bob) as i32, 3.5, Color::new(244, 208, 108, 255));
-        draw_hp_bar(m, mn.pos.x, mn.pos.y - mn.radius - 11.0, 28.0, mn.hp / mn.max_hp, 0.0, col, None);
+        let spr_sz = (mn.radius * 2.7).clamp(32.0, 48.0);
+        m.draw_ellipse(mn.pos.x as i32, (mn.pos.y + 9.0) as i32, mn.radius + 1.0, 5.5, Color::new(16, 24, 16, 115));
+        pixel_art.draw_minion(mn.team, mn.kind, mn.pos.x, mn.pos.y - 4.0 - bob, spr_sz, mn.team == Team::Red, Color::WHITE);
+        draw_hp_bar(m, mn.pos.x, mn.pos.y - mn.radius - 14.0, 28.0, mn.hp / mn.max_hp, 0.0, col, None);
     }
 
-    // 7. Jungle Camps (mossy stone golems)
+    // 7. Jungle Camps (pixel golems & river spirits)
     for (idx, cp) in world.camps.iter().enumerate() {
-        if !cp.alive || !in_view(cp.pos, cp.radius + 20.0, min_x, max_x, min_y, max_y) {
+        if !cp.alive || !in_view(cp.pos, cp.radius + 28.0, min_x, max_x, min_y, max_y) {
             continue;
         }
-        let bob = (time * 3.0 + idx as f32 * 2.0).sin() * 2.5;
-        m.draw_ellipse(cp.pos.x as i32, (cp.pos.y + 14.0) as i32, cp.radius + 4.0, 9.0, Color::new(16, 26, 16, 120));
-        m.draw_circle((cp.pos.x - 16.0) as i32, (cp.pos.y - 2.0 - bob) as i32, 12.0, ink);
-        m.draw_circle((cp.pos.x + 16.0) as i32, (cp.pos.y - 2.0 - bob) as i32, 12.0, ink);
-        m.draw_circle((cp.pos.x - 16.0) as i32, (cp.pos.y - 2.0 - bob) as i32, 9.5, Color::new(152, 142, 118, 255));
-        m.draw_circle((cp.pos.x + 16.0) as i32, (cp.pos.y - 2.0 - bob) as i32, 9.5, Color::new(152, 142, 118, 255));
-        m.draw_circle(cp.pos.x as i32, (cp.pos.y - 4.0 - bob) as i32, cp.radius + 1.5, ink);
-        m.draw_circle(cp.pos.x as i32, (cp.pos.y - 4.0 - bob) as i32, cp.radius - 1.0, Color::new(186, 166, 118, 255));
-        m.draw_circle((cp.pos.x - 6.0) as i32, (cp.pos.y - 7.0 - bob) as i32, 3.0, Color::GOLD);
-        m.draw_circle((cp.pos.x + 6.0) as i32, (cp.pos.y - 7.0 - bob) as i32, 3.0, Color::GOLD);
-        draw_hp_bar(m, cp.pos.x, cp.pos.y - cp.radius - 16.0, 48.0, cp.hp / cp.max_hp, 0.0, Color::GOLD, None);
+        let bob = ((time * 3.2 + idx as f32 * 2.0).sin() * 3.0).round();
+        m.draw_ellipse(cp.pos.x as i32, (cp.pos.y + 15.0) as i32, cp.radius + 5.0, 9.5, Color::new(16, 26, 16, 125));
+        pixel_art.draw_camp(cp.kind, cp.pos.x, cp.pos.y - 6.0 - bob, 56.0, Color::WHITE);
+        draw_hp_bar(m, cp.pos.x, cp.pos.y - cp.radius - 20.0, 48.0, cp.hp / cp.max_hp, 0.0, Color::GOLD, None);
     }
 
-    // 8. Central Boss (imposing horned arcane guardian)
-    if world.boss.alive && in_view(world.boss.pos, world.boss.radius + 32.0, min_x, max_x, min_y, max_y) {
+    // 8. Central Boss (pixel-art horned arcane guardian)
+    if world.boss.alive && in_view(world.boss.pos, world.boss.radius + 45.0, min_x, max_x, min_y, max_y) {
         let bp = world.boss.pos;
-        let bob = (time * 3.2).sin() * 4.0;
+        let bob = ((time * 3.2).sin() * 4.0).round();
         let pulse = (time * 4.5).sin() * 3.0;
-        m.draw_ellipse(bp.x as i32, (bp.y + 22.0) as i32, world.boss.radius + 10.0, 14.0, Color::new(18, 12, 26, 140));
-        m.draw_circle_lines(bp.x as i32, bp.y as i32, world.boss.radius + 12.0 + pulse, Color::new(224, 126, 255, 190));
-        m.draw_triangle(
-            Vector2::new(bp.x - 22.0, bp.y - 22.0 - bob),
-            Vector2::new(bp.x - 42.0, bp.y - 48.0 - bob),
-            Vector2::new(bp.x - 8.0, bp.y - 30.0 - bob),
-            Color::new(248, 212, 112, 255),
-        );
-        m.draw_triangle(
-            Vector2::new(bp.x + 22.0, bp.y - 22.0 - bob),
-            Vector2::new(bp.x + 8.0, bp.y - 30.0 - bob),
-            Vector2::new(bp.x + 42.0, bp.y - 48.0 - bob),
-            Color::new(248, 212, 112, 255),
-        );
-        m.draw_circle(bp.x as i32, (bp.y - 6.0 - bob) as i32, world.boss.radius + 2.5, ink);
-        m.draw_circle(bp.x as i32, (bp.y - 6.0 - bob) as i32, world.boss.radius - 1.0, Color::new(138, 56, 198, 255));
-        m.draw_circle(bp.x as i32, (bp.y - 6.0 - bob) as i32, 15.0, Color::new(236, 154, 255, 255));
-        m.draw_circle((bp.x - 10.0) as i32, (bp.y - 14.0 - bob) as i32, 4.0, Color::YELLOW);
-        m.draw_circle((bp.x + 10.0) as i32, (bp.y - 14.0 - bob) as i32, 4.0, Color::YELLOW);
-        draw_hp_bar(m, bp.x, bp.y - world.boss.radius - 26.0, 84.0, world.boss.hp / world.boss.max_hp, 0.0, Color::VIOLET, None);
+        m.draw_ellipse(bp.x as i32, (bp.y + 24.0) as i32, world.boss.radius + 12.0, 14.0, Color::new(18, 12, 26, 145));
+        m.draw_circle_lines(bp.x as i32, bp.y as i32, world.boss.radius + 12.0 + pulse, Color::new(224, 126, 255, 200));
+        pixel_art.draw_boss(bp.x, bp.y - 10.0 - bob, 98.0, Color::WHITE);
+        draw_hp_bar(m, bp.x, bp.y - world.boss.radius - 32.0, 86.0, world.boss.hp / world.boss.max_hp, 0.0, Color::VIOLET, None);
     }
 
-    // 9. Heroes (2.5D inked Q-style characters with distinct silhouettes & gear)
+    // 9. Heroes (crisp 16-bit pixel-art sprites + unmistakable team/player ground rings)
     for h in &world.heroes {
         if let Some(mirror) = h.mirror {
-            if in_view(mirror.pos, 30.0, min_x, max_x, min_y, max_y) {
+            if in_view(mirror.pos, 32.0, min_x, max_x, min_y, max_y) {
                 let rot = time * 4.0;
                 m.draw_circle(mirror.pos.x as i32, mirror.pos.y as i32, 16.0, Color::new(108, 234, 255, 75));
                 m.draw_circle_lines(mirror.pos.x as i32, mirror.pos.y as i32, 18.0 + rot.sin() * 2.0, Color::new(165, 246, 255, 235));
             }
         }
-        if !h.alive || !in_view(h.pos, h.radius + 40.0, min_x, max_x, min_y, max_y) {
+        if !h.alive || !in_view(h.pos, h.radius + 44.0, min_x, max_x, min_y, max_y) {
             continue;
         }
-        draw_hero_character(m, h, h.index == player_hero_idx, time, font, lang);
+        draw_hero_character(m, h, pixel_art, h.index == player_hero_idx, time, font, lang);
     }
 
     // 10. Current auto-target reticle for player
@@ -430,7 +421,7 @@ pub fn draw_world_entities<T: RaylibDraw>(
         }
     }
 
-    // 11. Projectiles (glowing arrows & boomerang blades)
+    // 11. Projectiles (crisp pixel bolts with glowing cores)
     for p in &world.projectiles {
         if !in_view(p.pos, p.radius + 24.0, min_x, max_x, min_y, max_y) {
             continue;
@@ -442,12 +433,14 @@ pub fn draw_world_entities<T: RaylibDraw>(
         };
         let tail = p.pos.sub(p.dir.scale(26.0));
         m.draw_line_ex(Vector2::new(tail.x, tail.y), Vector2::new(p.pos.x, p.pos.y), 6.0, Color::new(col.r, col.g, col.b, 165));
-        m.draw_circle(p.pos.x as i32, p.pos.y as i32, p.radius * 0.65 + 1.5, ink);
-        m.draw_circle(p.pos.x as i32, p.pos.y as i32, p.radius * 0.65, col);
-        m.draw_circle(p.pos.x as i32, p.pos.y as i32, p.radius * 0.3, Color::WHITE);
+        let sz = (p.radius * 1.35).clamp(10.0, 22.0) as i32;
+        let half = sz / 2;
+        m.draw_rectangle(p.pos.x as i32 - half - 2, p.pos.y as i32 - half - 2, sz + 4, sz + 4, ink);
+        m.draw_rectangle(p.pos.x as i32 - half, p.pos.y as i32 - half, sz, sz, col);
+        m.draw_rectangle(p.pos.x as i32 - half / 2, p.pos.y as i32 - half / 2, (sz / 2).max(4), (sz / 2).max(4), Color::WHITE);
     }
 
-    // 12. Transient Combat VFX: attack beams, detonation shockwaves, floating damage numbers
+    // 12. Transient Combat VFX: beams, pixel sparks, detonation shockwaves, floating damage numbers
     for b in &vfx.beams {
         let a = ((b.life / b.max_life).clamp(0.0, 1.0) * 235.0) as u8;
         m.draw_line_ex(
@@ -464,6 +457,15 @@ pub fn draw_world_entities<T: RaylibDraw>(
         m.draw_circle_lines(r.pos.x as i32, r.pos.y as i32, rad, Color::new(r.color.r, r.color.g, r.color.b, a));
         m.draw_circle_lines(r.pos.x as i32, r.pos.y as i32, (rad - 3.0).max(4.0), Color::new(255, 255, 255, a / 2));
     }
+    for pt in &vfx.particles {
+        if !in_view(pt.pos, 16.0, min_x, max_x, min_y, max_y) {
+            continue;
+        }
+        let a = ((pt.life / pt.max_life).clamp(0.0, 1.0) * 255.0) as u8;
+        let s = pt.size as i32;
+        m.draw_rectangle(pt.pos.x as i32 - s / 2 - 1, pt.pos.y as i32 - s / 2 - 1, s + 2, s + 2, Color::new(14, 18, 24, a));
+        m.draw_rectangle(pt.pos.x as i32 - s / 2, pt.pos.y as i32 - s / 2, s, s, Color::new(pt.color.r, pt.color.g, pt.color.b, a));
+    }
     for ft in &vfx.texts {
         if !in_view(ft.pos, 40.0, min_x, max_x, min_y, max_y) {
             continue;
@@ -479,141 +481,47 @@ pub fn draw_world_entities<T: RaylibDraw>(
 fn draw_hero_character<T: RaylibDraw>(
     m: &mut T,
     h: &HeroEntity,
+    pixel_art: &PixelAtlas,
     is_player: bool,
     time: f32,
     font: &UiFont,
     lang: Lang,
 ) {
-    let ink = Color::new(18, 22, 28, 255);
     let flash = h.hit_flash_ticks > 0;
     let bob = if h.dash.is_some() {
         -4.0
     } else {
-        (time * 7.5 + h.index as f32 * 1.7).sin().abs() * 3.0
+        ((time * 7.5 + h.index as f32 * 1.7).sin().abs() * 3.0).round()
     };
     let knock_y = if h.knockup_ticks > 0 { 16.0 } else { 0.0 };
     let y = h.pos.y - bob - knock_y;
-    let f = h.facing.normalize_or(Vec2::new(1.0, 0.0));
-    let perp = f.perp();
+    let flip_x = h.facing.x < -0.05;
 
-    let (primary, accent) = if flash {
-        (Color::WHITE, Color::WHITE)
-    } else if is_player {
-        (Color::new(56, 222, 168, 255), Color::new(248, 224, 114, 255))
+    // Ground shadow + unmistakable team color aura ring under feet
+    m.draw_ellipse(h.pos.x as i32, (h.pos.y + 14.0) as i32, h.radius + 4.0, 9.5, Color::new(14, 22, 16, 135));
+    let foot_ring = if is_player {
+        Color::new(255, 236, 102, 245)
     } else if h.team == Team::Blue {
-        (Color::new(58, 152, 252, 255), Color::new(152, 226, 255, 255))
+        Color::new(72, 184, 255, 225)
     } else {
-        (Color::new(236, 76, 78, 255), Color::new(255, 178, 134, 255))
+        Color::new(255, 86, 86, 225)
     };
-
-    m.draw_ellipse(h.pos.x as i32, (h.pos.y + 12.0) as i32, h.radius + 3.0, 9.0, Color::new(14, 22, 16, 130));
+    m.draw_ellipse_lines(h.pos.x as i32, (h.pos.y + 14.0) as i32, h.radius + 7.0, 11.5, foot_ring);
     if is_player {
-        m.draw_ellipse_lines(h.pos.x as i32, (h.pos.y + 12.0) as i32, h.radius + 8.0, 12.0, Color::new(255, 236, 110, 235));
+        m.draw_ellipse_lines(h.pos.x as i32, (h.pos.y + 14.0) as i32, h.radius + 10.0, 13.5, Color::new(96, 255, 192, 190));
     }
 
-    match h.id {
-        HeroId::Pan => {
-            let drum = Vec2::new(h.pos.x - f.x * 13.0, y - f.y * 8.0);
-            m.draw_circle(drum.x as i32, drum.y as i32, 12.0, ink);
-            m.draw_circle(drum.x as i32, drum.y as i32, 9.5, Color::new(178, 118, 56, 255));
-            m.draw_circle(drum.x as i32, drum.y as i32, 6.0, Color::new(240, 224, 182, 255));
-            m.draw_circle(h.pos.x as i32, y as i32, h.radius + 2.0, ink);
-            m.draw_circle(h.pos.x as i32, y as i32, h.radius - 0.5, primary);
-            m.draw_circle(h.pos.x as i32, (y - 6.0) as i32, 12.0, ink);
-            m.draw_circle(h.pos.x as i32, (y - 6.0) as i32, 9.5, Color::new(208, 214, 224, 255));
-            let sh_pos = Vec2::new(h.pos.x + f.x * 16.0, y + f.y * 12.0);
-            m.draw_circle(sh_pos.x as i32, sh_pos.y as i32, 13.0, ink);
-            m.draw_circle(sh_pos.x as i32, sh_pos.y as i32, 10.0, accent);
-            m.draw_circle(sh_pos.x as i32, sh_pos.y as i32, 5.0, primary);
-        }
-        HeroId::Jing => {
-            m.draw_circle(h.pos.x as i32, y as i32, h.radius + 2.0, ink);
-            m.draw_circle(h.pos.x as i32, y as i32, h.radius - 0.5, primary);
-            m.draw_circle(h.pos.x as i32, (y - 5.0) as i32, 10.5, ink);
-            m.draw_circle(h.pos.x as i32, (y - 5.0) as i32, 8.5, Color::new(242, 246, 255, 255));
-            for k in 0..3 {
-                let ang = time * 3.8 + k as f32 * 2.094;
-                let sx = h.pos.x + ang.cos() * (h.radius + 7.0);
-                let sy = y + ang.sin() * (h.radius + 2.0);
-                m.draw_circle(sx as i32, sy as i32, 5.5, ink);
-                m.draw_circle(sx as i32, sy as i32, 4.0, Color::new(152, 244, 255, 255));
-            }
-        }
-        HeroId::Cen => {
-            m.draw_circle(h.pos.x as i32, y as i32, h.radius + 2.0, ink);
-            m.draw_circle(h.pos.x as i32, y as i32, h.radius - 0.5, primary);
-            m.draw_circle(h.pos.x as i32, (y - 5.0) as i32, 10.5, ink);
-            m.draw_circle(h.pos.x as i32, (y - 5.0) as i32, 8.5, accent);
-            let bow_c = Vec2::new(h.pos.x + f.x * 15.0, y + f.y * 12.0);
-            let bow_a = bow_c.add(perp.scale(13.0));
-            let bow_b = bow_c.sub(perp.scale(13.0));
-            m.draw_line_ex(Vector2::new(bow_a.x, bow_a.y), Vector2::new(bow_b.x, bow_b.y), 4.0, ink);
-            m.draw_line_ex(Vector2::new(bow_a.x, bow_a.y), Vector2::new(bow_b.x, bow_b.y), 2.5, Color::new(236, 188, 92, 255));
-            let tip = Vec2::new(h.pos.x + f.x * 26.0, y + f.y * 22.0);
-            m.draw_line_ex(Vector2::new(h.pos.x, y), Vector2::new(tip.x, tip.y), 2.5, Color::WHITE);
-        }
-        HeroId::Jin => {
-            m.draw_circle(h.pos.x as i32, y as i32, h.radius + 2.0, ink);
-            m.draw_circle(h.pos.x as i32, y as i32, h.radius - 0.5, primary);
-            m.draw_circle(h.pos.x as i32, (y - 5.0) as i32, 11.0, ink);
-            m.draw_circle(h.pos.x as i32, (y - 5.0) as i32, 8.5, Color::new(255, 136, 62, 255));
-            let hm = Vec2::new(h.pos.x + f.x * 19.0, y + f.y * 14.0);
-            m.draw_rectangle((hm.x - 9.0) as i32, (hm.y - 7.0) as i32, 18, 14, ink);
-            m.draw_rectangle((hm.x - 7.0) as i32, (hm.y - 5.0) as i32, 14, 10, Color::new(255, 168, 72, 255));
-        }
-        HeroId::Lan => {
-            m.draw_circle(h.pos.x as i32, y as i32, h.radius + 2.0, ink);
-            m.draw_circle(h.pos.x as i32, y as i32, h.radius - 0.5, primary);
-            m.draw_circle(h.pos.x as i32, (y - 5.0) as i32, 10.0, ink);
-            m.draw_circle(h.pos.x as i32, (y - 5.0) as i32, 8.0, Color::new(148, 255, 224, 255));
-            let fl_a = Vec2::new(h.pos.x + f.x * 12.0 - perp.x * 12.0, y + f.y * 10.0 - perp.y * 12.0);
-            let fl_b = Vec2::new(h.pos.x + f.x * 12.0 + perp.x * 12.0, y + f.y * 10.0 + perp.y * 12.0);
-            m.draw_line_ex(Vector2::new(fl_a.x, fl_a.y), Vector2::new(fl_b.x, fl_b.y), 4.0, Color::new(112, 248, 198, 255));
-        }
-        HeroId::Mo => {
-            m.draw_circle(h.pos.x as i32, y as i32, h.radius + 2.0, ink);
-            m.draw_circle(h.pos.x as i32, y as i32, h.radius - 0.5, primary);
-            m.draw_circle(h.pos.x as i32, (y - 5.0) as i32, 10.0, ink);
-            m.draw_circle(h.pos.x as i32, (y - 5.0) as i32, 8.0, Color::new(236, 232, 220, 255));
-            let br = Vec2::new(h.pos.x + f.x * 22.0, y + f.y * 18.0);
-            m.draw_line_ex(Vector2::new(h.pos.x, y), Vector2::new(br.x, br.y), 4.0, Color::new(42, 46, 58, 255));
-            m.draw_circle(br.x as i32, br.y as i32, 6.0, Color::new(28, 32, 44, 255));
-        }
-        HeroId::Xiao => {
-            m.draw_circle(h.pos.x as i32, y as i32, h.radius + 2.0, ink);
-            m.draw_circle(h.pos.x as i32, y as i32, h.radius - 0.5, primary);
-            m.draw_circle(h.pos.x as i32, (y - 5.0) as i32, 10.5, ink);
-            m.draw_circle(h.pos.x as i32, (y - 5.0) as i32, 8.5, Color::new(212, 132, 255, 255));
-            let hk = Vec2::new(h.pos.x + f.x * 18.0, y + f.y * 15.0);
-            m.draw_circle_lines(hk.x as i32, hk.y as i32, 8.0, Color::LIGHTGRAY);
-        }
-        HeroId::Li => {
-            m.draw_circle(h.pos.x as i32, y as i32, h.radius + 2.0, ink);
-            m.draw_circle(h.pos.x as i32, y as i32, h.radius - 0.5, primary);
-            m.draw_circle(h.pos.x as i32, (y - 5.0) as i32, 10.5, ink);
-            m.draw_circle(h.pos.x as i32, (y - 5.0) as i32, 8.5, Color::new(178, 236, 255, 255));
-            m.draw_circle_lines(h.pos.x as i32, y as i32, h.radius + 4.0, Color::new(150, 230, 255, 200));
-        }
-        HeroId::Shuo => {
-            m.draw_circle(h.pos.x as i32, y as i32, h.radius + 2.0, ink);
-            m.draw_circle(h.pos.x as i32, y as i32, h.radius - 0.5, primary);
-            m.draw_circle(h.pos.x as i32, (y - 5.0) as i32, 10.5, ink);
-            m.draw_circle(h.pos.x as i32, (y - 5.0) as i32, 8.5, accent);
-            let tip = Vec2::new(h.pos.x + f.x * 32.0, y + f.y * 26.0);
-            m.draw_line_ex(Vector2::new(h.pos.x - f.x * 8.0, y - f.y * 6.0), Vector2::new(tip.x, tip.y), 4.0, ink);
-            m.draw_line_ex(Vector2::new(h.pos.x - f.x * 8.0, y - f.y * 6.0), Vector2::new(tip.x, tip.y), 2.5, Color::GOLD);
-        }
-        HeroId::Kui => {
-            m.draw_circle(h.pos.x as i32, y as i32, h.radius + 2.0, ink);
-            m.draw_circle(h.pos.x as i32, y as i32, h.radius - 0.5, primary);
-            m.draw_rectangle((h.pos.x - 9.0) as i32, (y - 11.0) as i32, 18, 12, ink);
-            m.draw_rectangle((h.pos.x - 7.0) as i32, (y - 9.0) as i32, 14, 8, Color::new(255, 204, 84, 255));
-        }
-    }
+    // Crisp 24x24 pixel-art hero sprite scaled up cleanly with nearest-neighbor filtering
+    let tint = if flash {
+        Color::new(255, 188, 188, 255)
+    } else {
+        Color::WHITE
+    };
+    pixel_art.draw_hero(h.id, h.pos.x, y - 6.0, 62.0, flip_x, tint);
 
     if h.shield > 0.0 {
-        m.draw_circle_lines(h.pos.x as i32, y as i32, h.radius + 6.0, Color::new(210, 248, 255, 235));
-        m.draw_circle(h.pos.x as i32, y as i32, h.radius + 5.0, Color::new(140, 235, 255, 42));
+        m.draw_circle_lines(h.pos.x as i32, (y - 2.0) as i32, h.radius + 8.0, Color::new(210, 248, 255, 235));
+        m.draw_circle(h.pos.x as i32, (y - 2.0) as i32, h.radius + 7.0, Color::new(140, 235, 255, 42));
     }
 
     // Status pills (ROOTED / KNOCKUP / SLOW)
@@ -628,7 +536,7 @@ fn draw_hero_character<T: RaylibDraw>(
     };
     if let Some((txt, col)) = status {
         let tw = font.measure_text(txt, 15);
-        font.draw_text(txt, (h.pos.x as i32) - tw / 2, (y - h.radius - 35.0) as i32, 15, col);
+        font.draw_text(txt, (h.pos.x as i32) - tw / 2, (y - h.radius - 40.0) as i32, 15, col);
     }
 
     let bar_col = if is_player {
@@ -641,7 +549,7 @@ fn draw_hero_character<T: RaylibDraw>(
     draw_hp_bar(
         m,
         h.pos.x,
-        y - h.radius - 17.0,
+        y - h.radius - 22.0,
         56.0,
         h.hp / h.max_hp,
         (h.shield / h.max_hp).min(0.6),
@@ -663,7 +571,7 @@ pub fn draw_hp_bar<T: RaylibDraw>(
     let x = (cx - w * 0.5) as i32;
     let yi = y as i32;
     let wi = w as i32;
-    m.draw_rectangle(x - 1, yi - 1, wi + 2, 9, Color::new(14, 18, 24, 230));
+    m.draw_rectangle(x - 1, yi - 1, wi + 2, 9, Color::new(14, 18, 24, 235));
     let fill_w = (w * hp_ratio.clamp(0.0, 1.0)) as i32;
     m.draw_rectangle(x, yi, fill_w, 7, col);
     if fill_w > 2 {
@@ -679,114 +587,40 @@ pub fn draw_hp_bar<T: RaylibDraw>(
     }
 }
 
-/// Draws a scalable 2.5D inked hero portrait for the BP Draft & roster cards.
+/// Draws a crisp pixel-art hero portrait for the BP Draft & team slots.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_hero_portrait<T: RaylibDraw>(
     m: &mut T,
+    pixel_art: &PixelAtlas,
     id: HeroId,
     cx: f32,
     cy: f32,
     primary: Color,
-    accent: Color,
+    _accent: Color,
     scale: f32,
     time: f32,
+    dimmed: bool,
 ) {
-    let ink = Color::new(18, 22, 28, 255);
-    let r = 22.0 * scale;
-    let bob = (time * 3.0).sin() * 2.0 * scale;
+    let bob = ((time * 3.0).sin() * 2.0 * scale).round();
     let y = cy - bob;
-
-    m.draw_ellipse(cx as i32, (cy + 14.0 * scale) as i32, r + 2.0 * scale, 7.0 * scale, Color::new(10, 14, 22, 130));
-    match id {
-        HeroId::Pan => {
-            m.draw_circle((cx - 12.0 * scale) as i32, (y - 3.0 * scale) as i32, 11.0 * scale, ink);
-            m.draw_circle((cx - 12.0 * scale) as i32, (y - 3.0 * scale) as i32, 8.5 * scale, Color::new(178, 118, 56, 255));
-            m.draw_circle(cx as i32, y as i32, r + 2.0 * scale, ink);
-            m.draw_circle(cx as i32, y as i32, r, primary);
-            m.draw_circle(cx as i32, (y - 6.0 * scale) as i32, 11.0 * scale, ink);
-            m.draw_circle(cx as i32, (y - 6.0 * scale) as i32, 8.5 * scale, Color::new(212, 218, 228, 255));
-            m.draw_circle((cx + 14.0 * scale) as i32, (y + 4.0 * scale) as i32, 12.0 * scale, ink);
-            m.draw_circle((cx + 14.0 * scale) as i32, (y + 4.0 * scale) as i32, 9.5 * scale, accent);
-            m.draw_circle((cx + 14.0 * scale) as i32, (y + 4.0 * scale) as i32, 4.5 * scale, primary);
-        }
-        HeroId::Jing => {
-            m.draw_circle(cx as i32, y as i32, r + 2.0 * scale, ink);
-            m.draw_circle(cx as i32, y as i32, r, primary);
-            m.draw_circle(cx as i32, (y - 5.0 * scale) as i32, 10.0 * scale, ink);
-            m.draw_circle(cx as i32, (y - 5.0 * scale) as i32, 8.0 * scale, Color::new(242, 246, 255, 255));
-            for k in 0..3 {
-                let ang = time * 3.2 + k as f32 * 2.094;
-                let sx = cx + ang.cos() * (r + 7.0 * scale);
-                let sy = y + ang.sin() * (r + 2.0 * scale);
-                m.draw_circle(sx as i32, sy as i32, 5.0 * scale, ink);
-                m.draw_circle(sx as i32, sy as i32, 3.6 * scale, Color::new(152, 244, 255, 255));
-            }
-        }
-        HeroId::Cen => {
-            m.draw_circle(cx as i32, y as i32, r + 2.0 * scale, ink);
-            m.draw_circle(cx as i32, y as i32, r, primary);
-            m.draw_circle(cx as i32, (y - 5.0 * scale) as i32, 10.0 * scale, ink);
-            m.draw_circle(cx as i32, (y - 5.0 * scale) as i32, 8.0 * scale, accent);
-            let bx = cx + 14.0 * scale;
-            m.draw_line_ex(
-                Vector2::new(bx, y - 13.0 * scale),
-                Vector2::new(bx, y + 13.0 * scale),
-                3.5 * scale,
-                ink,
-            );
-            m.draw_line_ex(
-                Vector2::new(bx, y - 13.0 * scale),
-                Vector2::new(bx, y + 13.0 * scale),
-                2.0 * scale,
-                Color::new(236, 188, 92, 255),
-            );
-            m.draw_line_ex(
-                Vector2::new(cx, y),
-                Vector2::new(cx + 24.0 * scale, y),
-                2.2 * scale,
-                Color::WHITE,
-            );
-        }
-        HeroId::Jin => {
-            m.draw_circle(cx as i32, y as i32, r + 2.0 * scale, ink);
-            m.draw_circle(cx as i32, y as i32, r, primary);
-            m.draw_circle(cx as i32, (y - 5.0 * scale) as i32, 10.0 * scale, Color::new(255, 136, 62, 255));
-            m.draw_rectangle((cx + 8.0 * scale) as i32, (y - 8.0 * scale) as i32, (16.0 * scale) as i32, (12.0 * scale) as i32, accent);
-        }
-        HeroId::Lan => {
-            m.draw_circle(cx as i32, y as i32, r + 2.0 * scale, ink);
-            m.draw_circle(cx as i32, y as i32, r, primary);
-            m.draw_circle(cx as i32, (y - 5.0 * scale) as i32, 9.5 * scale, Color::new(148, 255, 224, 255));
-            m.draw_line_ex(Vector2::new(cx - 14.0 * scale, y + 8.0 * scale), Vector2::new(cx + 16.0 * scale, y + 2.0 * scale), 3.0 * scale, accent);
-        }
-        HeroId::Mo => {
-            m.draw_circle(cx as i32, y as i32, r + 2.0 * scale, ink);
-            m.draw_circle(cx as i32, y as i32, r, primary);
-            m.draw_circle(cx as i32, (y - 5.0 * scale) as i32, 9.5 * scale, Color::new(238, 234, 224, 255));
-            m.draw_line_ex(Vector2::new(cx - 8.0 * scale, y + 10.0 * scale), Vector2::new(cx + 16.0 * scale, y - 10.0 * scale), 3.5 * scale, ink);
-        }
-        HeroId::Xiao => {
-            m.draw_circle(cx as i32, y as i32, r + 2.0 * scale, ink);
-            m.draw_circle(cx as i32, y as i32, r, primary);
-            m.draw_circle(cx as i32, (y - 5.0 * scale) as i32, 10.0 * scale, Color::new(212, 132, 255, 255));
-            m.draw_circle_lines((cx + 14.0 * scale) as i32, y as i32, 7.5 * scale, Color::LIGHTGRAY);
-        }
-        HeroId::Li => {
-            m.draw_circle(cx as i32, y as i32, r + 2.0 * scale, ink);
-            m.draw_circle(cx as i32, y as i32, r, primary);
-            m.draw_circle(cx as i32, (y - 5.0 * scale) as i32, 10.0 * scale, Color::new(178, 236, 255, 255));
-            m.draw_circle_lines(cx as i32, y as i32, r + 5.0 * scale, Color::new(168, 238, 255, 220));
-        }
-        HeroId::Shuo => {
-            m.draw_circle(cx as i32, y as i32, r + 2.0 * scale, ink);
-            m.draw_circle(cx as i32, y as i32, r, primary);
-            m.draw_circle(cx as i32, (y - 5.0 * scale) as i32, 10.0 * scale, accent);
-            m.draw_line_ex(Vector2::new(cx - 12.0 * scale, y + 8.0 * scale), Vector2::new(cx + 22.0 * scale, y - 10.0 * scale), 3.2 * scale, Color::GOLD);
-        }
-        HeroId::Kui => {
-            m.draw_circle(cx as i32, y as i32, r + 2.0 * scale, ink);
-            m.draw_circle(cx as i32, y as i32, r, primary);
-            m.draw_rectangle((cx - 9.0 * scale) as i32, (y - 10.0 * scale) as i32, (18.0 * scale) as i32, (11.0 * scale) as i32, Color::new(255, 204, 84, 255));
-        }
-    }
+    let spr_size = (64.0 * scale).clamp(28.0, 72.0);
+    m.draw_ellipse(
+        cx as i32,
+        (cy + 16.0 * scale) as i32,
+        20.0 * scale,
+        6.5 * scale,
+        Color::new(10, 14, 22, 140),
+    );
+    m.draw_circle_lines(
+        cx as i32,
+        cy as i32,
+        22.0 * scale,
+        Color::new(primary.r, primary.g, primary.b, if dimmed { 70 } else { 145 }),
+    );
+    let tint = if dimmed {
+        Color::new(120, 120, 128, 210)
+    } else {
+        Color::WHITE
+    };
+    pixel_art.draw_hero(id, cx, y, spr_size, false, tint);
 }

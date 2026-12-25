@@ -3,6 +3,7 @@ use xianting_sim::hero::{hero_spec, HeroId};
 use xianting_sim::map::Team;
 
 use crate::i18n::{hero_full_name, hero_name, hero_role_and_skills, Lang, UiFont};
+use crate::pixel_art::{draw_pixel_panel, PixelAtlas};
 use crate::render_entities::draw_hero_portrait;
 
 pub const ALL_HEROES: [HeroId; 10] = HeroId::ALL;
@@ -180,8 +181,7 @@ impl MainMenuState {
             } else {
                 Color::new(84, 112, 138, 190)
             };
-            d.draw_rectangle(bx, by, bw, bh, bg);
-            d.draw_rectangle_lines(bx, by, bw, bh, border);
+            draw_pixel_panel(d, bx, by, bw, bh, bg, border);
             if sel {
                 d.draw_rectangle(bx, by, 5, bh, Color::GOLD);
             }
@@ -197,8 +197,8 @@ impl MainMenuState {
 
         // Bottom controls hint
         let hint = match lang {
-            Lang::Zh => "方向键/WS: 选择   A/J/Enter: 确认   T: 切换语言",
-            Lang::En => "D-Pad / W,S: Select   A / J / Enter: Confirm   T: Language",
+            Lang::Zh => "方向键/WS: 选择  A/J/Enter: 确认  T: 语言  V: 静音",
+            Lang::En => "D-Pad/WS: Select  A/J/Enter: Confirm  T: Lang  V: Mute",
         };
         let hfs = if compact { 12 } else { 15 };
         let hw = font.measure_text(hint, hfs);
@@ -210,8 +210,7 @@ impl MainMenuState {
             let mh = if compact { 200 } else { 304 };
             let mx = (sw - mw) / 2;
             let my = (sh - mh) / 2;
-            d.draw_rectangle(mx, my, mw, mh, Color::new(12, 18, 28, 248));
-            d.draw_rectangle_lines(mx, my, mw, mh, Color::GOLD);
+            draw_pixel_panel(d, mx, my, mw, mh, Color::new(12, 18, 28, 248), Color::GOLD);
 
             let tfs = if compact { 15 } else { 22 };
             let lfs = if compact { 12 } else { 16 };
@@ -491,9 +490,11 @@ impl DraftState {
         DraftOutcome::InProgress
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn draw(
         &self,
         d: &mut RaylibDrawHandle<'_>,
+        pixel_art: &PixelAtlas,
         font: &UiFont,
         lang: Lang,
         sw: i32,
@@ -576,6 +577,7 @@ impl DraftState {
             };
             draw_team_slot(
                 d,
+                pixel_art,
                 font,
                 lang,
                 6,
@@ -599,6 +601,7 @@ impl DraftState {
             };
             draw_team_slot(
                 d,
+                pixel_art,
                 font,
                 lang,
                 sw - side_w - 6,
@@ -646,8 +649,7 @@ impl DraftState {
                 Color::new(78, 102, 128, 195)
             };
 
-            d.draw_rectangle(cx, cy, card_w, card_h, bg);
-            d.draw_rectangle_lines(cx, cy, card_w, card_h, border);
+            draw_pixel_panel(d, cx, cy, card_w, card_h, bg, border);
             if focused {
                 d.draw_rectangle_lines(cx - 1, cy - 1, card_w + 2, card_h + 2, border);
             }
@@ -670,7 +672,7 @@ impl DraftState {
                     HeroId::Kui => (Color::new(186, 148, 88, 255), Color::new(255, 212, 96, 255)),
                 }
             };
-            draw_hero_portrait(d, hid, port_x, port_y, pcol, acol, if compact { 0.52 } else if handheld { 0.66 } else { 0.78 }, time);
+            draw_hero_portrait(d, pixel_art, hid, port_x, port_y, pcol, acol, if compact { 0.54 } else if handheld { 0.70 } else { 0.82 }, time, banned);
 
             let nfs = if compact { 12 } else { 16 };
             let rfs = if compact { 10 } else { 13 };
@@ -734,18 +736,13 @@ impl DraftState {
         if self.step == DraftStep::BlueBan {
             let (sx, sy, sw_b, sh_b) = skip_ban_rect(sw, sh);
             let focused = self.cursor == 10;
-            d.draw_rectangle(
+            draw_pixel_panel(
+                d,
                 sx,
                 sy,
                 sw_b,
                 sh_b,
                 if focused { Color::new(62, 74, 96, 240) } else { Color::new(24, 32, 46, 225) },
-            );
-            d.draw_rectangle_lines(
-                sx,
-                sy,
-                sw_b,
-                sh_b,
                 if focused { Color::GOLD } else { Color::GRAY },
             );
             let sfs = if compact { 12 } else { 16 };
@@ -825,6 +822,7 @@ fn hit_test_draft_cards(mouse: Vector2, sw: i32, sh: i32, include_skip: bool) ->
 #[allow(clippy::too_many_arguments)]
 fn draw_team_slot(
     d: &mut RaylibDrawHandle<'_>,
+    pixel_art: &PixelAtlas,
     font: &UiFont,
     lang: Lang,
     x: i32,
@@ -849,8 +847,7 @@ fn draw_team_slot(
     } else {
         Color::new(72, 86, 104, 180)
     };
-    d.draw_rectangle(x, y, w, h, base_col);
-    d.draw_rectangle_lines(x, y, w, h, border);
+    draw_pixel_panel(d, x, y, w, h, base_col, border);
     if is_active {
         d.draw_rectangle(x, y, 4, h, Color::GOLD);
     }
@@ -868,7 +865,7 @@ fn draw_team_slot(
             };
             let pscale = if w < 120 { 0.56 } else { 0.72 };
             let px_off = if w < 120 { 24 } else { 34 };
-            draw_hero_portrait(d, hid, (x + w - px_off) as f32, (y + h / 2 + 4) as f32, pcol, acol, pscale, time);
+            draw_hero_portrait(d, pixel_art, hid, (x + w - px_off) as f32, (y + h / 2 + 4) as f32, pcol, acol, pscale, time, false);
         }
     } else {
         let wait = if is_active {

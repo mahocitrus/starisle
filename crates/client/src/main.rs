@@ -1,4 +1,6 @@
+mod audio;
 mod i18n;
+mod pixel_art;
 mod render_entities;
 mod render_hud;
 mod render_map;
@@ -15,7 +17,9 @@ use xianting_sim::map::Team;
 use xianting_sim::world::TICK_RATE;
 use xianting_sim::world::{BannerKind, MatchOutcome, SimWorld, VisualEvent, DT};
 
+use crate::audio::{SfxBank, SfxId};
 use crate::i18n::{banner_message, Lang, UiFont};
+use crate::pixel_art::PixelAtlas;
 use crate::render_entities::{draw_world_entities, BeamVfx, FloatingText, RingVfx, VfxState};
 use crate::render_hud::draw_hud;
 use crate::render_map::draw_map_terrain;
@@ -280,6 +284,8 @@ struct GameState {
     rl: RaylibHandle,
     thread: RaylibThread,
     font: UiFont,
+    sfx: SfxBank,
+    pixel_art: PixelAtlas,
     lang: Lang,
     swap_ab: bool,
     screen: AppScreen,
@@ -291,6 +297,9 @@ struct GameState {
     pad: PadInputProcessor,
     vfx: VfxState,
     player_hero_idx: usize,
+    prev_player_level: u8,
+    prev_player_tiers: [u8; 3],
+    prev_outcome: MatchOutcome,
     accum: f32,
     elapsed: f32,
     show_overlay_menu: bool,
@@ -309,12 +318,18 @@ impl GameState {
         self.pad = PadInputProcessor::default();
         self.vfx = VfxState::default();
         self.player_hero_idx = 0; // Player is always Blue #1 (their drafted hero)
+        self.prev_player_level = self.world.heroes[0].level;
+        self.prev_player_tiers = self.world.heroes[0].skill_tiers();
+        self.prev_outcome = MatchOutcome::Ongoing;
         self.accum = 0.0;
         self.show_overlay_menu = false;
         self.screen = AppScreen::InMatch;
+        self.sfx.play(SfxId::UiConfirm, 0.72, 1.0, self.elapsed);
     }
 
     fn ingest_sim_events(&mut self) {
+        let player_pos = self.world.heroes[self.player_hero_idx].pos;
+        let now = self.elapsed;
         for &ev in &self.world.events {
             match ev {
                 VisualEvent::Damage { pos, amount, is_hero, absorbed } => {
@@ -339,6 +354,20 @@ impl GameState {
                             max_life: 0.65,
                             scale: if is_hero { 15 } else { 12 },
                         });
+                    }
+                    let dist = pos.dist(player_pos);
+                    if dist < 640.0 {
+                        let spark_col = if absorbed {
+                            Color::new(172, 240, 255, 255)
+                        } else if is_hero {
+                            Color::new(255, 212, 86, 255)
+                        } else {
+                            Color::new(255, 242, 210, 255)
+                        };
+                        self.vfx.spawn_burst(pos, spark_col, if is_hero { 5 } else { 3 }, 115.0);
+                        let vol = (0.48 * (1.0 - dist / 760.0)).clamp(0.14, 0.48);
+                        let pitch = if is_hero { 1.04 } else { 0.94 };
+                        self.sfx.play(SfxId::Hit, vol, pitch, now);
                     }
                 }
                 VisualEvent::Heal { pos, amount } => {
@@ -387,18 +416,35 @@ impl GameState {
                         life: 0.28,
                         max_life: 0.28,
                     });
+                    let dist = pos.dist(player_pos);
+                    if dist < 960.0 {
+                        self.vfx.spawn_burst(pos, col, 10, 185.0);
+                        let vol = (0.68 * (1.0 - dist / 1100.0)).clamp(0.18, 0.68);
+                        self.sfx.play(SfxId::Explosion, vol, 1.0, now);
+                    }
                 }
                 VisualEvent::Banner { kind, team } => {
                     let col = match kind {
                         BannerKind::HeroSlain(_) => {
+                            self.sfx.play(SfxId::Kill, 0.72, 1.0, now);
                             if team == Team::Blue {
                                 Color::new(112, 224, 255, 255)
                             } else {
                                 Color::new(255, 112, 112, 255)
                             }
                         }
-                        BannerKind::TowerDestroyed | BannerKind::BossSlain(_) => Color::GOLD,
-                        BannerKind::BossSpawned(_) => Color::new(236, 138, 255, 255),
+                        BannerKind::TowerDestroyed => {
+                            self.sfx.play(SfxId::TowerDown, 0.78, 1.0, now);
+                            Color::GOLD
+                        }
+                        BannerKind::BossSlain(_) => {
+                            self.sfx.play(SfxId::LevelUp, 0.80, 0.92, now);
+                            Color::GOLD
+                        }
+                        BannerKind::BossSpawned(_) => {
+                            self.sfx.play(SfxId::BossSpawn, 0.78, 1.0, now);
+                            Color::new(236, 138, 255, 255)
+                        }
                     };
                     self.vfx.banner_text = banner_message(kind, team, self.lang);
                     self.vfx.banner_color = col;
@@ -418,40 +464,65 @@ impl GameState {
             }
         }
 
-        // Global live language toggle (T) — never pauses simulation
-        if self.rl.is_key_pressed(KeyboardKey::KEY_T) {
-            self.lang = self.lang.toggle();
-        }
-
         let frame_dt = self.rl.get_frame_time().min(0.08);
         self.elapsed += frame_dt;
+
+        // Global live language toggle (T) & SFX mute toggle (V) — never pauses simulation
+        if self.rl.is_key_pressed(KeyboardKey::KEY_T) {
+            self.lang = self.lang.toggle();
+            self.sfx.play(SfxId::UiConfirm, 0.55, 1.12, self.elapsed);
+        }
+        if self.rl.is_key_pressed(KeyboardKey::KEY_V) {
+            self.sfx.toggle_mute(self.elapsed);
+        }
+
         let sw = self.rl.get_screen_width();
         let sh = self.rl.get_screen_height();
         let sampled = sample_controls(&self.rl, self.swap_ab, &mut self.nav_latch);
 
         match &mut self.screen {
             AppScreen::MainMenu(menu) => {
+                let prev_sel = menu.selected;
+                let prev_help = menu.show_help;
                 let action = menu.update(sampled.menu_input, sw, sh);
+                if menu.selected != prev_sel {
+                    self.sfx.play(SfxId::UiMove, 0.5, 1.0, self.elapsed);
+                }
+                if menu.show_help != prev_help {
+                    self.sfx.play(SfxId::UiConfirm, 0.58, 1.05, self.elapsed);
+                }
                 match action {
                     MainMenuAction::StartDraft => {
+                        self.sfx.play(SfxId::UiConfirm, 0.65, 1.0, self.elapsed);
                         let seed = 2026 + self.match_counter * 53 + (self.elapsed * 100.0) as u64;
                         self.screen = AppScreen::Draft(DraftState::new(true, seed));
                     }
                     MainMenuAction::StartQuickPick => {
+                        self.sfx.play(SfxId::UiConfirm, 0.65, 1.0, self.elapsed);
                         let seed = 2026 + self.match_counter * 53 + (self.elapsed * 100.0) as u64;
                         self.screen = AppScreen::Draft(DraftState::new(false, seed));
                     }
                     MainMenuAction::ToggleLang => {
                         self.lang = self.lang.toggle();
+                        self.sfx.play(SfxId::UiConfirm, 0.55, 1.12, self.elapsed);
                     }
                     MainMenuAction::None => {}
                 }
             }
             AppScreen::Draft(draft) => {
+                let prev_cursor = draft.cursor;
+                let prev_step = draft.step;
                 let outcome = draft.update(sampled.menu_input, frame_dt, sw, sh);
+                if draft.cursor != prev_cursor {
+                    self.sfx.play(SfxId::UiMove, 0.48, 1.0, self.elapsed);
+                }
+                if draft.step != prev_step {
+                    self.sfx.play(SfxId::UiConfirm, 0.62, 1.06, self.elapsed);
+                }
                 match outcome {
                     DraftOutcome::InProgress => {}
                     DraftOutcome::BackToMenu => {
+                        self.sfx.play(SfxId::UiMove, 0.55, 0.85, self.elapsed);
                         self.screen = AppScreen::MainMenu(MainMenuState::default());
                     }
                     DraftOutcome::StartMatch { blue_team, red_team } => {
@@ -461,9 +532,11 @@ impl GameState {
             }
             AppScreen::InMatch => {
                 if self.rl.is_key_pressed(KeyboardKey::KEY_M) {
+                    self.sfx.play(SfxId::UiMove, 0.55, 0.85, self.elapsed);
                     self.screen = AppScreen::MainMenu(MainMenuState::default());
                     self.show_overlay_menu = false;
                 } else {
+                    let prev_idx = self.player_hero_idx;
                     if self.rl.is_key_pressed(KeyboardKey::KEY_ONE) {
                         self.player_hero_idx = 0;
                     } else if self.rl.is_key_pressed(KeyboardKey::KEY_TWO) {
@@ -473,6 +546,12 @@ impl GameState {
                     } else if sampled.cycle_hero_pressed {
                         self.player_hero_idx = (self.player_hero_idx + 1) % 3;
                     }
+                    if self.player_hero_idx != prev_idx {
+                        let ph = &self.world.heroes[self.player_hero_idx];
+                        self.prev_player_level = ph.level;
+                        self.prev_player_tiers = ph.skill_tiers();
+                        self.sfx.play(SfxId::UiMove, 0.55, 1.15, self.elapsed);
+                    }
 
                     if self.rl.is_key_pressed(KeyboardKey::KEY_R)
                         || sampled.restart_pressed
@@ -481,6 +560,7 @@ impl GameState {
                         self.start_new_match(self.drafted_blue, self.drafted_red);
                     } else if self.rl.is_key_pressed(KeyboardKey::KEY_ESCAPE) || sampled.toggle_menu_pressed {
                         self.show_overlay_menu = !self.show_overlay_menu;
+                        self.sfx.play(SfxId::UiMove, 0.5, 1.0, self.elapsed);
                     }
 
                     self.vfx.update(frame_dt);
@@ -488,13 +568,18 @@ impl GameState {
                     self.accum += frame_dt;
                     while self.accum >= DT {
                         self.accum -= DT;
-                        let p_sp = self.world.heroes[self.player_hero_idx].skill_points;
-                        let p_tiers = self.world.heroes[self.player_hero_idx].skill_tiers();
+                        let p_idx = self.player_hero_idx;
+                        let p_sp = self.world.heroes[p_idx].skill_points;
+                        let p_tiers = self.world.heroes[p_idx].skill_tiers();
+                        let prev_atk_cd = self.world.heroes[p_idx].attack_cd_ticks;
+                        let prev_charges = self.world.heroes[p_idx].skill_charges;
+                        let prev_cds = self.world.heroes[p_idx].skill_cd_ticks;
+
                         let player_cmd = self.pad.update(sampled.raw, p_sp, p_tiers);
 
                         let mut cmds = [HeroCommand::default(); 6];
                         for i in 0..6 {
-                            cmds[i] = if i == self.player_hero_idx {
+                            cmds[i] = if i == p_idx {
                                 player_cmd
                             } else {
                                 decide_bot_command(&self.world, i)
@@ -502,6 +587,48 @@ impl GameState {
                         }
                         self.world.step(&cmds);
                         self.ingest_sim_events();
+
+                        // Player action & progression SFX
+                        let ph = &self.world.heroes[p_idx];
+                        if ph.attack_cd_ticks > prev_atk_cd {
+                            let sfx_id = if ph.attack_range <= 125.0 {
+                                SfxId::AttackMelee
+                            } else {
+                                SfxId::AttackRanged
+                            };
+                            self.sfx.play(sfx_id, 0.55, 1.0, self.elapsed);
+                        }
+                        if let Some(slot) = player_cmd.cast_skill {
+                            if ph.skill_charges[slot] < prev_charges[slot]
+                                || ph.skill_cd_ticks[slot] > prev_cds[slot]
+                            {
+                                let pitch = 0.94 + slot as f32 * 0.08;
+                                self.sfx.play(SfxId::SkillCast, 0.65, pitch, self.elapsed);
+                            }
+                        }
+                        if ph.level > self.prev_player_level {
+                            self.prev_player_level = ph.level;
+                            self.vfx.spawn_burst(ph.pos, Color::GOLD, 12, 160.0);
+                            self.sfx.play(SfxId::LevelUp, 0.72, 1.0, self.elapsed);
+                        }
+                        let new_tiers = ph.skill_tiers();
+                        if new_tiers != self.prev_player_tiers {
+                            self.prev_player_tiers = new_tiers;
+                            self.vfx.spawn_burst(ph.pos, Color::new(112, 240, 255, 255), 10, 140.0);
+                            self.sfx.play(SfxId::Upgrade, 0.70, 1.0, self.elapsed);
+                        }
+                        if self.world.outcome != self.prev_outcome {
+                            self.prev_outcome = self.world.outcome;
+                            match self.world.outcome {
+                                MatchOutcome::Winner(Team::Blue) => {
+                                    self.sfx.play(SfxId::Victory, 0.80, 1.0, self.elapsed);
+                                }
+                                MatchOutcome::Winner(Team::Red) => {
+                                    self.sfx.play(SfxId::Defeat, 0.80, 1.0, self.elapsed);
+                                }
+                                _ => {}
+                            }
+                        }
                     }
                 }
             }
@@ -509,17 +636,33 @@ impl GameState {
 
         // Render current screen
         let font = &self.font;
+        let pixel_art = &self.pixel_art;
         let lang = self.lang;
+        let sfx_muted = self.sfx.is_muted();
         match &self.screen {
             AppScreen::MainMenu(menu) => {
-                draw_backdrop_and_ui(&mut self.rl, &self.thread, &self.world, self.elapsed, |d, w, h, t| {
-                    menu.draw(d, font, lang, w, h, t);
-                });
+                draw_backdrop_and_ui(
+                    &mut self.rl,
+                    &self.thread,
+                    &self.world,
+                    pixel_art,
+                    self.elapsed,
+                    |d, w, h, t| {
+                        menu.draw(d, font, lang, w, h, t);
+                    },
+                );
             }
             AppScreen::Draft(draft) => {
-                draw_backdrop_and_ui(&mut self.rl, &self.thread, &self.world, self.elapsed, |d, w, h, t| {
-                    draft.draw(d, font, lang, w, h, t);
-                });
+                draw_backdrop_and_ui(
+                    &mut self.rl,
+                    &self.thread,
+                    &self.world,
+                    pixel_art,
+                    self.elapsed,
+                    |d, w, h, t| {
+                        draft.draw(d, pixel_art, font, lang, w, h, t);
+                    },
+                );
             }
             AppScreen::InMatch => {
                 draw_match_frame(
@@ -527,9 +670,11 @@ impl GameState {
                     &self.thread,
                     &self.world,
                     &self.vfx,
+                    pixel_art,
                     self.player_hero_idx,
                     &self.pad,
                     self.show_overlay_menu,
+                    sfx_muted,
                     self.elapsed,
                     font,
                     lang,
@@ -577,11 +722,15 @@ fn main() {
     rl.set_target_fps(TICK_RATE);
 
     let font = UiFont::load();
+    let sfx = SfxBank::load();
+    let pixel_art = PixelAtlas::load();
     let default_team = [HeroId::Pan, HeroId::Jing, HeroId::Cen];
     let state = GameState {
         rl,
         thread,
         font,
+        sfx,
+        pixel_art,
         lang: Lang::Zh,
         swap_ab,
         screen: AppScreen::MainMenu(MainMenuState::default()),
@@ -593,6 +742,9 @@ fn main() {
         pad: PadInputProcessor::default(),
         vfx: VfxState::default(),
         player_hero_idx: 0,
+        prev_player_level: 1,
+        prev_player_tiers: [0; 3],
+        prev_outcome: MatchOutcome::Ongoing,
         accum: 0.0,
         elapsed: 0.0,
         show_overlay_menu: false,
@@ -624,6 +776,7 @@ fn draw_backdrop_and_ui<F>(
     rl: &mut RaylibHandle,
     thread: &RaylibThread,
     world: &SimWorld,
+    pixel_art: &PixelAtlas,
     time: f32,
     draw_ui: F,
 ) where
@@ -653,6 +806,7 @@ fn draw_backdrop_and_ui<F>(
         draw_map_terrain(
             &mut m,
             world,
+            pixel_art,
             time,
             cam_x - half_vw - 100.0,
             cam_x + half_vw + 100.0,
@@ -669,9 +823,11 @@ fn draw_match_frame(
     thread: &RaylibThread,
     world: &SimWorld,
     vfx: &VfxState,
+    pixel_art: &PixelAtlas,
     player_hero_idx: usize,
     pad: &PadInputProcessor,
     show_overlay_menu: bool,
+    sfx_muted: bool,
     time: f32,
     font: &UiFont,
     lang: Lang,
@@ -705,11 +861,12 @@ fn draw_match_frame(
 
     {
         let mut m = d.begin_mode2D(camera);
-        draw_map_terrain(&mut m, world, time, min_x, max_x, min_y, max_y);
+        draw_map_terrain(&mut m, world, pixel_art, time, min_x, max_x, min_y, max_y);
         draw_world_entities(
             &mut m,
             world,
             vfx,
+            pixel_art,
             player_hero_idx,
             time,
             min_x,
@@ -728,6 +885,7 @@ fn draw_match_frame(
         player_hero_idx,
         pad,
         show_overlay_menu,
+        sfx_muted,
         (cam_x - half_vw, cam_y - half_vh, cam_x + half_vw, cam_y + half_vh),
         sw as i32,
         sh as i32,
