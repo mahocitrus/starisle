@@ -55,6 +55,18 @@ def _goal_for_bot(game, hero):
     base_x, base_y = BASE_CENTERS[hero.team]
     if hp < 0.28 and dist(hero.x, hero.y, base_x, base_y) > 48.0:
         return (base_x, base_y), "retreat"
+    own_core = game.cores[hero.team]
+    if game.core_open(hero.team):
+        threats = [
+            u for u in game.all_units()
+            if u.team != hero.team and u.kind in ("hero", "minion")
+            and dist(u.x, u.y, own_core.x, own_core.y) <= 520.0
+        ]
+        if threats:
+            # Core is exposed: come home instead of racing the enemy to theirs.
+            # Prefer enemy heroes, then whichever threat is closest to the core.
+            threat = min(threats, key=lambda u: (0 if u.kind == "hero" else 1, dist(u.x, u.y, own_core.x, own_core.y)))
+            return (threat.x, threat.y), "defend"
     # Both teams converge on the central boss when it is alive.
     if game.boss is not None and game.boss.alive and hp > 0.24:
         return (BOSS_POSITION[0], BOSS_POSITION[1]), "boss"

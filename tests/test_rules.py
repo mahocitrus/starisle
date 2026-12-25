@@ -3,7 +3,7 @@ from __future__ import annotations
 import math
 import unittest
 
-from src.bot import _bot_wants_skill
+from src.bot import _bot_wants_skill, _goal_for_bot
 from src.draft import DRAFT_ORDER, Draft
 from src.game import (
     BOSS_HP,
@@ -13,6 +13,7 @@ from src.game import (
     GEAR_BY_ID,
     MATCH_DURATION,
     MAX_LEVEL,
+    TOWER_AGGRO_SECONDS,
     XP_NEXT,
     Game,
     Unit,
@@ -413,16 +414,20 @@ class EconomyAndFeedbackTests(unittest.TestCase):
         self.assertEqual(h.role, "damage")
         old_attack = h.attack_damage
         old_speed = h.move_speed
-        g.gain_gold(h, 340.0)
+        h.gold = 340.0
+        self.assertTrue(g.buy_gear(h, "edge"))
         self.assertEqual(h.items, ["edge"])
         self.assertAlmostEqual(h.attack_damage, old_attack + 14.0)
-        g.gain_gold(h, 400.0)
+        h.gold = 400.0
+        self.assertTrue(g.buy_gear(h, "echo"))
         self.assertEqual(h.items[-1], "echo")
         self.assertAlmostEqual(h.gear_cdr, 0.10)
         base_cd = h.skill(0)["cooldown"]
         self.assertTrue(g.cast_skill(h, 0))
         self.assertAlmostEqual(h.skill_cd[0], base_cd * 0.90, places=5)
-        g.gain_gold(h, 780.0)  # haste 340, then leech 440
+        h.gold = 780.0
+        self.assertTrue(g.buy_gear(h, "haste"))
+        self.assertTrue(g.buy_gear(h, "leech"))
         self.assertEqual(h.items, ["edge", "echo", "haste", "leech"])
         self.assertAlmostEqual(h.move_speed, old_speed * 1.08)
         self.assertAlmostEqual(h.gear_vamp, 0.08)
@@ -437,13 +442,24 @@ class EconomyAndFeedbackTests(unittest.TestCase):
     def test_level_up_keeps_gear_bonuses(self):
         g = new_game(blue=("lan", "zheng", "pan"), human_slot=0)
         h = g.human
-        g.gain_gold(h, 400.0)  # buys edge (340), not enough for echo
+        h.gold = 340.0
+        self.assertTrue(g.buy_gear(h, "edge"))
+        self.assertFalse(g.buy_gear(h, "edge"))
         self.assertEqual(h.items, ["edge"])
         gear_attack = h.attack_damage - h.base_attack_damage
         g.gain_xp(h, XP_NEXT[0])
         self.assertEqual(h.level, 2)
         expected = h.base_attack_damage * 1.05 + gear_attack
         self.assertAlmostEqual(h.attack_damage, expected, places=4)
+
+    def test_bots_still_auto_buy(self):
+        g = new_game(blue=("lan", "zheng", "pan"), human_slot=0)
+        bot = g.blue_heroes[1]
+        self.assertNotEqual(bot.role, "")
+        bot.gold = 340.0
+        g.auto_buy(bot)
+        self.assertTrue(bot.items)
+        self.assertAlmostEqual(bot.gold, 0.0)
 
     def test_hit_feedback_and_skill_cues(self):
         g = new_game(blue=("lan", "zheng", "pan"), human_slot=0)
@@ -481,6 +497,33 @@ class EconomyAndFeedbackTests(unittest.TestCase):
         self.assertAlmostEqual(h.speed_buff_pct, 0.12)
         self.assertAlmostEqual(mate.speed_buff_pct, 0.12)
         self.assertIn("camp_clear", g.cues)
+
+    def test_tower_retaliates_against_a_diving_hero(self):
+        g = new_game(human_slot=None, time=50.0)
+        tower = g.towers[1]["top"]
+        attacker = g.blue_heroes[0]
+        victim = g.red_heroes[0]
+        attacker.x, attacker.y = tower.x - 30.0, tower.y
+        victim.x, victim.y = tower.x + 10.0, tower.y
+        minion = Unit(0, "minion", "测试兵", tower.x - 20.0, tower.y + 15.0, 500.0, radius=5.0)
+        g.units.append(minion)
+        self.assertIs(g._tower_target(tower), minion)
+        g.deal_damage(victim, 20.0, 0, attacker)
+        self.assertIs(g._tower_target(tower), attacker)
+        g.time += TOWER_AGGRO_SECONDS + 0.1
+        self.assertIs(g._tower_target(tower), minion)
+
+    def test_bot_returns_to_defend_exposed_core(self):
+        g = new_game(human_slot=None, time=120.0)
+        for tower in g.towers[0].values():
+            tower.alive = False
+        hero = g.blue_heroes[0]
+        hero.x, hero.y = CENTER
+        invader = g.red_heroes[0]
+        invader.x, invader.y = g.cores[0].x + 80.0, g.cores[0].y
+        goal, mode = _goal_for_bot(g, hero)
+        self.assertEqual(mode, "defend")
+        self.assertEqual(goal, (invader.x, invader.y))
 
 
 if __name__ == "__main__":

@@ -112,9 +112,38 @@ class HeadlessUITests(unittest.TestCase):
         # Open the menu again, move to "返回标题", confirm.
         app.handle_input(frame(pressed={"START"}), 0.016)
         app.handle_input(InputFrame((0.0, 0.0), set(), set(), ["down"], None, (0.0, 0.0)), 0.016)
-        self.assertEqual(app.pause_selected, 1)
+        app.handle_input(InputFrame((0.0, 0.0), set(), set(), ["down"], None, (0.0, 0.0)), 0.016)
+        self.assertEqual(app.pause_selected, 2)
         app.handle_input(frame(pressed={"A"}), 0.016)
         self.assertEqual(app.scene, "title")
+        self.assertFalse(app.pause_open)
+
+    def test_pause_shop_buys_gear_and_keeps_game_paused(self):
+        app = App(web=True, web_size=(960, 540))
+        app.start_game(["lan", "zheng", "pan"], ["heng", "ya", "cen"], human_slot=0)
+        g = app.game
+        h = g.human
+        h.gold = 1000.0
+        app.handle_input(frame(pressed={"START"}), 0.016)
+        app.handle_input(InputFrame((0.0, 0.0), set(), set(), ["down"], None, (0.0, 0.0)), 0.016)
+        self.assertEqual(app.pause_selected, 1)
+        app.handle_input(frame(pressed={"A"}), 0.016)
+        self.assertTrue(app.shop_open)
+        app.draw()
+        self.assertEqual(app.shop_selected, 0)
+        app.handle_input(frame(pressed={"A"}), 0.016)
+        self.assertEqual(h.items, ["edge"])
+        self.assertAlmostEqual(h.gold, 660.0)
+        app.handle_input(InputFrame((0.0, 0.0), set(), set(), ["right"], None, (0.0, 0.0)), 0.016)
+        self.assertEqual(app.shop_selected, 1)
+        app.handle_input(frame(pressed={"A"}), 0.016)
+        self.assertEqual(h.items, ["edge", "echo"])
+        self.assertAlmostEqual(h.gold, 260.0)
+        self.assertEqual(g.time, 0.0)
+        app.handle_input(frame(pressed={"B"}), 0.016)
+        self.assertTrue(app.pause_open)
+        self.assertFalse(app.shop_open)
+        app.handle_input(frame(pressed={"START"}), 0.016)
         self.assertFalse(app.pause_open)
 
     def test_result_buttons_and_window_scaling(self):

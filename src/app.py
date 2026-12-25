@@ -20,6 +20,7 @@ from .game import (
     BOSS_HP,
     BOSS_SPAWN_TIMES,
     CORE_POSITIONS,
+    GEAR,
     GEAR_BY_ID,
     MATCH_DURATION,
     MAX_LEVEL,
@@ -175,6 +176,8 @@ class App:
         self.result_timer = 0.0
         self.pause_open = False
         self.pause_selected = 0
+        self.shop_open = False
+        self.shop_selected = 0
 
         self._prev_buttons: set[str] = set()
         self._prev_dir_code: str | None = None
@@ -465,6 +468,7 @@ class App:
             # normal pause overlay here freezes the match when the player hides.
             self.pause_open = True
             self.pause_selected = 0
+            self.shop_open = False
         self.draw()
         self.present()
 
@@ -475,6 +479,7 @@ class App:
         self.bot_timer = 0.65 if not self.draft.is_human_turn() else 0.0
         self.scene = "draft"
         self.pause_open = False
+        self.shop_open = False
 
     def start_game(self, blue_keys: list[str], red_keys: list[str], human_slot: int) -> None:
         self.game = Game(blue_keys, red_keys, human_slot=human_slot, seed=random.randrange(1, 1_000_000))
@@ -484,6 +489,8 @@ class App:
         self.result_timer = 0.0
         self.pause_open = False
         self.pause_selected = 0
+        self.shop_open = False
+        self.shop_selected = 0
 
     def _open_upgrade_overlay_if_needed(self) -> None:
         g = self.game
@@ -676,11 +683,62 @@ class App:
         self.draft = None
         self.upgrade_options = None
         self.pause_open = False
+        self.shop_open = False
 
     def _pause_button_rects(self) -> list[pygame.Rect]:
-        return [pygame.Rect(270, 346, 420, 58), pygame.Rect(270, 420, 420, 58)]
+        return [
+            pygame.Rect(270, 318, 420, 58),
+            pygame.Rect(270, 388, 420, 58),
+            pygame.Rect(270, 458, 420, 58),
+        ]
+
+    def _shop_card_rects(self) -> list[pygame.Rect]:
+        rects: list[pygame.Rect] = []
+        for i in range(len(GEAR)):
+            row, col = i // 2, i % 2
+            rects.append(pygame.Rect(96 + col * 384, 160 + row * 154, 366, 138))
+        return rects
+
+    def _handle_shop(self, inp: InputFrame) -> None:
+        g = self.game
+        assert g is not None and g.human is not None
+        human = g.human
+        if "START" in inp.pressed:
+            self.audio.play("ui_confirm")
+            self.shop_open = False
+            self.pause_open = False
+            return
+        if "B" in inp.pressed:
+            self.audio.play("ui_back")
+            self.shop_open = False
+            return
+        clicked = None
+        if inp.click is not None:
+            for i, rect in enumerate(self._shop_card_rects()):
+                if rect.collidepoint(inp.click):
+                    clicked = i
+                    break
+        if clicked is not None:
+            self.shop_selected = clicked
+        n = len(GEAR)
+        for direction in inp.dirs:
+            if direction in ("left", "right"):
+                self.shop_selected = (self.shop_selected + (1 if direction == "right" else -1)) % n
+            elif direction == "up":
+                self.shop_selected = (self.shop_selected - 2) % n
+            elif direction == "down":
+                self.shop_selected = (self.shop_selected + 2) % n
+        if "A" in inp.pressed or clicked is not None:
+            gear_id = GEAR[self.shop_selected]["id"]
+            if g.buy_gear(human, gear_id):
+                self._play_game_cues(g)
+            else:
+                self.audio.play("ui_back")
 
     def _handle_pause(self, inp: InputFrame) -> None:
+        if self.shop_open:
+            self._handle_shop(inp)
+            return
         if "START" in inp.pressed or "B" in inp.pressed:
             self.audio.play("ui_back")
             self.pause_open = False
@@ -695,13 +753,17 @@ class App:
             self.pause_selected = clicked
         for direction in inp.dirs:
             if direction in ("left", "up"):
-                self.pause_selected = (self.pause_selected - 1) % 2
+                self.pause_selected = (self.pause_selected - 1) % 3
             elif direction in ("right", "down"):
-                self.pause_selected = (self.pause_selected + 1) % 2
+                self.pause_selected = (self.pause_selected + 1) % 3
         if "A" in inp.pressed or clicked is not None:
             if self.pause_selected == 0:
                 self.audio.play("ui_confirm")
                 self.pause_open = False
+            elif self.pause_selected == 1:
+                self.audio.play("ui_confirm")
+                self.shop_open = True
+                self.shop_selected = 0
             else:
                 self.audio.play("ui_back")
                 self._restart_to_title()
@@ -727,6 +789,7 @@ class App:
         if "START" in inp.pressed:
             self.pause_open = True
             self.pause_selected = 0
+            self.shop_open = False
             self.audio.play("pause")
             return
         if g.human is not None and not g.human.alive:
@@ -762,7 +825,10 @@ class App:
             if self.game is not None and self.game.over:
                 self._draw_result()
             elif self.pause_open:
-                self._draw_pause_overlay()
+                if self.shop_open:
+                    self._draw_shop_overlay()
+                else:
+                    self._draw_pause_overlay()
             elif self.upgrade_options is not None:
                 self._draw_upgrade_overlay()
 
@@ -799,7 +865,7 @@ class App:
             s.blit(ring, (0, 0))
         self._draw_text(s, "弦庭", 132, TEXT, (CANVAS_W // 2, 210), True, "center")
         self._draw_text(s, "X I A N T I N G", 24, GOLD, (CANVAS_W // 2, 302), True, "center")
-        self._draw_text(s, "3v3 双线 · 掌机机器人对战原型", 26, MUTED, (CANVAS_W // 2, 352), False, "center")
+        self._draw_text(s, "3v3 双线 · 掌机 2D MOBA", 26, MUTED, (CANVAS_W // 2, 352), False, "center")
         # Start button.
         rect = pygame.Rect(300, 444, 360, 74)
         self._panel(s, rect, fill="#163242", outline=GOLD, radius=22, width=2)
@@ -810,14 +876,14 @@ class App:
         controls = [
             "十字键 / WASD  移动      A / 空格·Enter·K  确认、普攻",
             "B / J·Backspace  技能一      X / I  技能二      Y / U  技能三",
-            "START / P  暂停或继续      B  返回上一级",
+            "START / P  暂停／继续／装备商店      B  返回上一级",
             "技能自动选择最大生命值最高的目标；不需要手动瞄准",
         ]
         y = 584
         for line in controls:
             self._draw_text(s, line, 18, MUTED, (CANVAS_W // 2, y), False, "center")
             y += 25
-        self._draw_text(s, "v0.1 机器人对战原型 · 所有对手与队友均由简单 bot 控制", 16, "#7896A8", (CANVAS_W // 2, 700), False, "center")
+        self._draw_text(s, "v0.6 · 音频、装备、野区与结构攻防 · 队友与对手由 bot 控制", 16, "#7896A8", (CANVAS_W // 2, 700), False, "center")
 
     def _hero_emblem(self, surf: pygame.Surface, cx: int, cy: int, r: int, key: str, ring=None, dim: bool = False) -> None:
         data = HEROES[key]
@@ -1322,7 +1388,8 @@ class App:
         # Hero panel
         self._hero_emblem(s, 47, 684, 25, h.key)
         self._draw_text(s, f"{h.name} · {h.title}", 21, TEXT, (82, 651), True)
-        self._draw_text(s, f"金币 {int(h.gold)}", 14, GOLD_LIGHT, (322, 650), True, "topright")
+        can_buy = any(gear["id"] not in h.items and h.gold + 1e-6 >= gear["cost"] for gear in GEAR)
+        self._draw_text(s, f"金币 {int(h.gold)}", 14, GOLD if can_buy else GOLD_LIGHT, (322, 650), True, "topright")
         for i in range(6):
             slot = pygame.Rect(198 + i * 20, 667, 17, 14)
             if i < len(h.items):
@@ -1372,18 +1439,18 @@ class App:
             line = _clip_text(entry.text, self.F(15), 320)
             self._draw_text(s, line, 15, MUTED if entry is not logs[-1] else "#C6DAE7", (634, y), False)
             y += 23
-        self._draw_text(s, "索敌：最大生命值 · START 暂停", 12, "#7F9AAA", (944, 706), False, "midright")
+        self._draw_text(s, "索敌：最大生命值 · START 暂停／商店", 12, "#7F9AAA", (944, 706), False, "midright")
 
     def _draw_pause_overlay(self) -> None:
         s = self.canvas
         shade = pygame.Surface((CANVAS_W, CANVAS_H), pygame.SRCALPHA)
         shade.fill((3, 9, 14, 222))
         s.blit(shade, (0, 0))
-        panel = pygame.Rect(190, 168, 580, 384)
+        panel = pygame.Rect(190, 120, 580, 470)
         self._panel(s, panel, fill="#0B1B26", outline=LINE_BRIGHT, radius=24, width=2)
-        self._draw_text(s, "已暂停", 46, GOLD_LIGHT, (CANVAS_W // 2, 218), True, "center")
-        self._draw_text(s, "对局已冻结。继续游戏，或者结束这局回到标题。", 19, MUTED, (CANVAS_W // 2, 278), False, "center")
-        labels = ["继续游戏", "返回标题"]
+        self._draw_text(s, "已暂停", 46, GOLD_LIGHT, (CANVAS_W // 2, 166), True, "center")
+        self._draw_text(s, "对局已冻结。可打开装备商店，或结束这局回到标题。", 19, MUTED, (CANVAS_W // 2, 222), False, "center")
+        labels = ["继续游戏", "装备商店", "返回标题"]
         for i, (rect, label) in enumerate(zip(self._pause_button_rects(), labels)):
             selected = i == self.pause_selected
             self._panel(
@@ -1391,7 +1458,47 @@ class App:
                 outline=GOLD if selected else LINE_BRIGHT, radius=14, width=3 if selected else 2,
             )
             self._draw_text(s, label, 26, GOLD_LIGHT if selected else TEXT, rect.center, True, "center")
-        self._draw_text(s, "方向键选择 · A 确认 · START 或 B 直接继续", 17, MUTED, (CANVAS_W // 2, 514), False, "center")
+        self._draw_text(s, "方向键选择 · A 确认 · START 或 B 直接继续", 17, MUTED, (CANVAS_W // 2, 548), False, "center")
+
+    def _draw_shop_overlay(self) -> None:
+        s = self.canvas
+        g = self.game
+        assert g is not None and g.human is not None
+        h = g.human
+        shade = pygame.Surface((CANVAS_W, CANVAS_H), pygame.SRCALPHA)
+        shade.fill((3, 9, 14, 238))
+        s.blit(shade, (0, 0))
+        panel = pygame.Rect(54, 24, 852, 672)
+        self._panel(s, panel, fill="#08141D", outline=LINE_BRIGHT, radius=24, width=2)
+        self._draw_text(s, "装备商店", 38, GOLD_LIGHT, (CANVAS_W // 2, 58), True, "center")
+        self._draw_text(s, f"{h.name} · 金币 {int(h.gold)} · 已购 {len(h.items)}/6 · 对局暂停中", 18, MUTED, (CANVAS_W // 2, 99), False, "center")
+        rects = self._shop_card_rects()
+        for i, (gear, rect) in enumerate(zip(GEAR, rects)):
+            selected = i == self.shop_selected
+            owned = gear["id"] in h.items
+            affordable = h.gold + 1e-6 >= gear["cost"]
+            fill = "#1A3140" if selected else PANEL
+            edge = GOLD if selected else (GREEN if owned else LINE_BRIGHT)
+            self._panel(s, rect, fill=fill, outline=edge, radius=14, width=3 if selected else 2)
+            gx, gy = rect.x + 42, rect.y + 46
+            pygame.draw.circle(s, rgb("#0B1923"), (gx, gy), 27)
+            pygame.draw.circle(s, rgb(gear["color"]), (gx, gy), 27, 2)
+            self._draw_text(s, gear["glyph"], 25, gear["color"], (gx, gy), True, "center")
+            self._draw_text(s, gear["name"], 27, TEXT, (rect.x + 80, rect.y + 17), True)
+            self._draw_text(s, gear["desc"], 17, "#BFD6E3", (rect.x + 80, rect.y + 56), False)
+            if owned:
+                status, status_col = "已拥有", GREEN
+            elif affordable:
+                status, status_col = f"{gear['cost']} 金", GOLD_LIGHT
+            else:
+                status, status_col = f"{gear['cost']} 金", "#7E97A7"
+            self._draw_text(s, status, 19, status_col, (rect.right - 16, rect.y + 18), True, "topright")
+            if selected and owned:
+                self._draw_text(s, "不可重复购买", 13, MUTED, (rect.x + 80, rect.y + 91), False)
+            elif selected and not affordable:
+                self._draw_text(s, f"还差 {int(gear['cost'] - h.gold + 0.999)} 金", 13, "#B68D78", (rect.x + 80, rect.y + 91), False)
+        self._draw_text(s, "十字键选择 · A 购买 · B 返回暂停选单", 18, GOLD_LIGHT, (CANVAS_W // 2, 644), True, "center")
+        self._draw_text(s, "六个装备槽可自由搭配 · 买下立即生效 · 对局保持暂停", 15, MUTED, (CANVAS_W // 2, 674), False, "center")
 
     def _draw_upgrade_overlay(self) -> None:
         s = self.canvas

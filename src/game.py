@@ -52,6 +52,7 @@ TOWER_HP = 1900.0
 TOWER_DAMAGE = 48.0
 TOWER_RANGE = 94.0
 TOWER_INTERVAL = 0.95
+TOWER_AGGRO_SECONDS = 2.5
 CORE_HP = 3600.0
 CAMP_HP = 360.0
 CAMP_DAMAGE = 24.0
@@ -433,6 +434,8 @@ class Game:
                     attack_range=TOWER_RANGE, attack_interval=TOWER_INTERVAL,
                 )
                 tower.lane = lane
+                tower.aggro_target = None
+                tower.aggro_until = 0.0
                 self.units.append(tower)
                 self.towers[team][lane] = tower
             cx, cy = CORE_POSITIONS[team]
@@ -492,35 +495,45 @@ class Game:
         self.auto_buy(hero)
 
     def auto_buy(self, hero: Hero) -> None:
-        """Buy the next affordable item from the hero's role build order."""
+        """Bots buy the next affordable item; the human chooses in the shop."""
+        if hero is self.human:
+            return
         order = GEAR_ORDER.get(hero.role, GEAR_ORDER["damage"])
         while len(hero.items) < len(GEAR):
             gear_id = next((candidate for candidate in order if candidate not in hero.items), None)
             if gear_id is None:
                 return
-            item = GEAR_BY_ID[gear_id]
-            if hero.gold + 1e-6 < item["cost"]:
+            if not self.buy_gear(hero, gear_id):
                 return
-            hero.gold -= item["cost"]
-            hero.items.append(gear_id)
-            if item.get("attack", 0):
-                hero.gear_ad += item["attack"]
-                hero.attack_damage += item["attack"]
-            if item.get("hp", 0):
-                hero.gear_hp += item["hp"]
-                hero.max_hp += item["hp"]
-                hero.hp += item["hp"]
-            if item.get("speed_pct", 0):
-                hero.move_speed *= 1.0 + item["speed_pct"]
-            if item.get("cdr", 0):
-                hero.gear_cdr = min(0.4, hero.gear_cdr + item["cdr"])
-            if item.get("vamp", 0):
-                hero.gear_vamp += item["vamp"]
-            if hero is self.human:
-                self.add_log(f"{hero.name} 购入 {item['name']} · {item['desc']}")
-                self.add_float(hero.x, hero.y - 28, f"装备 {item['name']}", (255, 226, 140), ttl=0.9, size=13)
-                self.add_particles(hero.x, hero.y, (255, 226, 140), 6, speed=90, ttl=0.45, size=2.5)
-                self.cue("buy")
+
+    def buy_gear(self, hero: Hero, gear_id: str) -> bool:
+        """Buy one of the six items for gold; also used by the human shop."""
+        item = GEAR_BY_ID.get(gear_id)
+        if item is None or hero is None or gear_id in hero.items or len(hero.items) >= len(GEAR):
+            return False
+        if hero.gold + 1e-6 < item["cost"]:
+            return False
+        hero.gold -= item["cost"]
+        hero.items.append(gear_id)
+        if item.get("attack", 0):
+            hero.gear_ad += item["attack"]
+            hero.attack_damage += item["attack"]
+        if item.get("hp", 0):
+            hero.gear_hp += item["hp"]
+            hero.max_hp += item["hp"]
+            hero.hp += item["hp"]
+        if item.get("speed_pct", 0):
+            hero.move_speed *= 1.0 + item["speed_pct"]
+        if item.get("cdr", 0):
+            hero.gear_cdr = min(0.4, hero.gear_cdr + item["cdr"])
+        if item.get("vamp", 0):
+            hero.gear_vamp += item["vamp"]
+        if hero is self.human:
+            self.add_log(f"{hero.name} 购入 {item['name']} · {item['desc']}")
+            self.add_float(hero.x, hero.y - 28, f"装备 {item['name']}", (255, 226, 140), ttl=0.9, size=13)
+            self.add_particles(hero.x, hero.y, (255, 226, 140), 6, speed=90, ttl=0.45, size=2.5)
+            self.cue("buy")
+        return True
 
     def core_open(self, team: int) -> bool:
         return not any(t.alive for t in self.towers[team].values())
@@ -594,6 +607,17 @@ class Game:
 
     def _tower_target(self, tower: Unit) -> Unit | None:
         enemy_team = 1 - tower.team
+        aggro = getattr(tower, "aggro_target", None)
+        if (
+            aggro is not None
+            and aggro.alive
+            and aggro.team == enemy_team
+            and getattr(tower, "aggro_until", 0.0) > self.time
+            and dist(tower.x, tower.y, aggro.x, aggro.y) <= tower.attack_range + aggro.radius
+        ):
+            # A hero who attacks an allied hero in tower range draws the tower
+            # for a few seconds, even while a minion wave is present.
+            return aggro
         mins: list[tuple[Unit, float]] = []
         heroes: list[tuple[Unit, float]] = []
         for u in self.all_units():
@@ -654,6 +678,11 @@ class Game:
                     source.hp += heal
         if isinstance(target, Hero):
             self._mark_combat(target)
+        if isinstance(source, Hero) and isinstance(target, Hero) and source.team != target.team:
+            for tower in self.towers.get(target.team, {}).values():
+                if tower.alive and dist(tower.x, tower.y, source.x, source.y) <= tower.attack_range + source.radius + 8.0:
+                    tower.aggro_target = source
+                    tower.aggro_until = self.time + TOWER_AGGRO_SECONDS
         if applied > 0:
             self._damage_feedback(target, applied, source)
         if target.hp <= 0:

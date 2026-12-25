@@ -76,6 +76,7 @@ os.chdir("/home/pyodide/xianting")
   window.__xiantingTest = {
     status: () => JSON.parse(web.status()),
     finish: (winner = 0) => web.test_finish(winner),
+    grantGold: (amount = 400) => web.test_grant_gold(amount),
   };
 
   // The shell publishes window.gizletViewport and a gizlet:resize event.

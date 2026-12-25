@@ -42,6 +42,7 @@ def status() -> str:
     payload: dict[str, Any] = {
         "scene": app.scene,
         "pause_open": bool(app.pause_open),
+        "shop_open": bool(getattr(app, "shop_open", False)),
         "upgrade_overlay": app.upgrade_options is not None,
         "web": True,
         "audio_enabled": bool(getattr(getattr(app, "audio", None), "enabled", False)),
@@ -81,4 +82,12 @@ def test_finish(winner: int = 0) -> bool:
         return False
     _app.upgrade_options = None
     _app.game.finish(int(winner), "core")
+    return True
+
+
+def test_grant_gold(amount: float = 400.0) -> bool:
+    """Let browser tests exercise the pause-menu shop without farming a lane."""
+    if _app is None or _app.game is None or _app.game.human is None:
+        return False
+    _app.game.gain_gold(_app.game.human, float(amount))
     return True

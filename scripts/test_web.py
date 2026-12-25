@@ -285,6 +285,22 @@ def exercise_game(actor, page, press_key, on_screen_button=None):
     else:
         press_key("KeyK")
     wait_status(actor, page, lambda s: s.get("pause_open") is False, 5.0, "resume from pause")
+    # Pause-menu equipment shop: grant a test stash through the diagnostics
+    # hook, open the shop with D-pad + A, buy 锋弦 with A and back out with B.
+    actor.evaluate("() => { window.__xiantingTest.grantGold(400); return true; }")
+    press_key("KeyP")
+    wait_status(actor, page, lambda s: s.get("pause_open") is True, 5.0, "pause for shop")
+    page.wait_for_timeout(120)
+    press_key("ArrowDown")
+    page.wait_for_timeout(140)
+    press_key("KeyK")
+    wait_status(actor, page, lambda s: s.get("shop_open") is True, 5.0, "equipment shop")
+    press_key("KeyK")
+    wait_status(actor, page, lambda s: "edge" in (s.get("human_items") or []), 5.0, "shop purchase")
+    press_key("KeyJ")
+    wait_status(actor, page, lambda s: s.get("shop_open") is False and s.get("pause_open") is True, 5.0, "leave shop")
+    press_key("KeyP")
+    wait_status(actor, page, lambda s: s.get("pause_open") is False, 5.0, "resume after shop")
     # The test-only finish hook makes the result screen testable without waiting
     # out a full bot match.  Inputs for result buttons are still real.
     actor.evaluate("() => { window.__xiantingTest.finish(0); return true; }")
