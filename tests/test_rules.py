@@ -731,5 +731,25 @@ class DifficultyAndPracticeTests(unittest.TestCase):
         self.assertLess(blue_tower.hp, before)
 
 
+class AnnouncementTests(unittest.TestCase):
+    def test_hero_kill_sets_center_announcement(self):
+        g = new_game()
+        victim = g.red_heroes[0]
+        g.time = 12.0
+        g.handle_death(victim, 0, g.human)
+        self.assertIn("击败", g.announce)
+        self.assertGreater(g.announce_until, g.time)
+
+    def test_tower_and_boss_events_set_center_announcements(self):
+        g = new_game()
+        g.time = 60.0
+        g.handle_death(g.towers[1]["top"], 0, g.human)
+        self.assertIn("门塔", g.announce)
+        g.time = 300.0
+        g._maybe_spawn_boss()
+        self.assertIn("Boss", g.announce)
+        self.assertGreater(g.announce_until, g.time)
+
+
 if __name__ == "__main__":
     unittest.main()

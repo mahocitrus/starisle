@@ -170,6 +170,9 @@ class App:
         self.scene = "title"
         self.difficulty = "standard"
         self.practice_mode = False
+        self.tutorial_open = False
+        self.tutorial_page = 0
+        self.tutorial_seen = False
         self.draft: Draft | None = None
         self.draft_selected = 0
         self.bot_timer = 0.0
@@ -546,7 +549,58 @@ class App:
             self.audio.play(cue)
         game.cues.clear()
 
+    def _tutorial_pages(self) -> list[tuple[str, list[str]]]:
+        return [
+            ("目标：推进兵线，攻破核心", [
+                "跟随小兵沿上、下两路推进。先拆两座门塔，再伤害并击破敌方核心。",
+                "补刀小兵、击败英雄、清理野点和击杀中央 Boss 都能获得经验与金币。",
+                "5:00 与 10:00 Boss 出现；击杀后全队 +1 升级点，等级最高 6 级。",
+                "阵亡后会在基地重生。15:00 仍未分胜负，会按核心耐久、再按门塔总耐久判定。",
+            ]),
+            ("操作：自动索敌，专注走位", [
+                "十字键 / WASD 移动；A / 空格 / Enter 普攻。普攻和技能自动选择范围内最大生命值最高的敌人。",
+                "B / J 技能一， X / I 技能二， Y / U 技能三；技能冷却好就能施放，不需要手动瞄准。",
+                "START / P 暂停并打开菜单；暂停里可以进入装备商店、开关音效，B 返回上一级。",
+                "标题画面：←／→ 切换难度，X 切换训练场，Y 打开本指南。",
+            ]),
+            ("成长：升级二选一，金币自由出装", [
+                "获得升级点后，方向键选择技能强化、A 确认。每个技能最多升级 3 次，第 3 次是专属质变。",
+                "英雄在 1 级时拥有一个常驻被动，选人画面会显示说明；升级不会改变最大生命值。",
+                "金币足够时，START → 装备商店 → 方向键选择 → A 购买。六件装备不限顺序，买入立即生效。",
+                "每个英雄都能打任何位置：分路决定起点，角色决定机器人队友的自动出装顺序。",
+            ]),
+        ]
+
+    def _close_tutorial(self, sound: str = "ui_confirm") -> None:
+        self.tutorial_open = False
+        self.tutorial_page = 0
+        self.tutorial_seen = True
+        self.audio.play(sound)
+
+    def _handle_tutorial(self, inp: InputFrame) -> None:
+        pages = self._tutorial_pages()
+        if "B" in inp.pressed or "START" in inp.pressed:
+            self._close_tutorial("ui_back")
+            return
+        if "A" in inp.pressed:
+            if self.tutorial_page >= len(pages) - 1:
+                self._close_tutorial()
+            else:
+                self.tutorial_page += 1
+                self.audio.play("ui_confirm")
+            return
+        for direction in inp.dirs:
+            if direction == "left":
+                self.tutorial_page = (self.tutorial_page - 1) % len(pages)
+                self.audio.play("ui_move")
+            elif direction == "right":
+                self.tutorial_page = (self.tutorial_page + 1) % len(pages)
+                self.audio.play("ui_move")
+
     def handle_input(self, inp: InputFrame, dt: float) -> None:
+        if self.tutorial_open:
+            self._handle_tutorial(inp)
+            return
         if self.scene == "title":
             if any(direction in ("left", "right") for direction in inp.dirs):
                 step = -1 if "left" in inp.dirs else 1
@@ -555,6 +609,11 @@ class App:
             if "X" in inp.pressed:
                 self.practice_mode = not self.practice_mode
                 self.audio.play("ui_confirm")
+            if "Y" in inp.pressed:
+                self.tutorial_page = 0
+                self.tutorial_open = True
+                self.audio.play("ui_confirm")
+                return
             if "A" in inp.pressed or (inp.click is not None and pygame.Rect(300, 444, 360, 74).collidepoint(inp.click)):
                 self.audio.play("ui_confirm")
                 self.start_draft()
@@ -713,11 +772,7 @@ class App:
         self.shop_open = False
 
     def _pause_button_rects(self) -> list[pygame.Rect]:
-        return [
-            pygame.Rect(270, 318, 420, 58),
-            pygame.Rect(270, 388, 420, 58),
-            pygame.Rect(270, 458, 420, 58),
-        ]
+        return [pygame.Rect(270, 292 + i * 62, 420, 54) for i in range(4)]
 
     def _shop_card_rects(self) -> list[pygame.Rect]:
         rects: list[pygame.Rect] = []
@@ -780,9 +835,9 @@ class App:
             self.pause_selected = clicked
         for direction in inp.dirs:
             if direction in ("left", "up"):
-                self.pause_selected = (self.pause_selected - 1) % 3
+                self.pause_selected = (self.pause_selected - 1) % 4
             elif direction in ("right", "down"):
-                self.pause_selected = (self.pause_selected + 1) % 3
+                self.pause_selected = (self.pause_selected + 1) % 4
         if "A" in inp.pressed or clicked is not None:
             if self.pause_selected == 0:
                 self.audio.play("ui_confirm")
@@ -791,6 +846,10 @@ class App:
                 self.audio.play("ui_confirm")
                 self.shop_open = True
                 self.shop_selected = 0
+            elif self.pause_selected == 2:
+                self.audio.enabled = not self.audio.enabled
+                if self.audio.enabled:
+                    self.audio.play("ui_confirm")
             else:
                 self.audio.play("ui_back")
                 self._restart_to_title()
@@ -858,6 +917,8 @@ class App:
                     self._draw_pause_overlay()
             elif self.upgrade_options is not None:
                 self._draw_upgrade_overlay()
+        if self.tutorial_open:
+            self._draw_tutorial_overlay()
 
     def _draw_text(self, surf: pygame.Surface, text: str, size: int, color, pos, bold: bool = False, anchor="topleft") -> pygame.Rect:
         img = self.F(size, bold).render(text, True, rgb(color))
@@ -897,7 +958,7 @@ class App:
         rect = pygame.Rect(300, 444, 360, 74)
         self._panel(s, rect, fill="#163242", outline=GOLD, radius=22, width=2)
         self._draw_text(s, "开始对战", 30, GOLD_LIGHT, rect.center, True, "center")
-        start_hint = "按 A / Enter 开始" if self.web else "按 A / Enter 或点击开始"
+        start_hint = "按 A / Enter 开始 · Y 新手指南" if self.web else "按 A / Enter 或点击开始 · Y 新手指南"
         self._draw_text(s, start_hint, 18, MUTED, (CANVAS_W // 2, 536), False, "center")
         mode_label = "训练场" if self.practice_mode else "标准对战"
         self._draw_text(
@@ -920,7 +981,7 @@ class App:
         for line in controls:
             self._draw_text(s, line, 18, MUTED, (CANVAS_W // 2, y), False, "center")
             y += 25
-        self._draw_text(s, "v0.10 · 难度／训练场／结算统计 · 全技能专属质变 · 队友与对手由 bot 控制", 16, "#7896A8", (CANVAS_W // 2, 700), False, "center")
+        self._draw_text(s, "v0.11 · 新手指南／音效开关／目标播报 · 全技能专属质变 · 队友与对手由 bot 控制", 16, "#7896A8", (CANVAS_W // 2, 700), False, "center")
 
     def _hero_emblem(self, surf: pygame.Surface, cx: int, cy: int, r: int, key: str, ring=None, dim: bool = False) -> None:
         data = HEROES[key]
@@ -1485,6 +1546,42 @@ class App:
             self._draw_text(s, line, 15, MUTED if entry is not logs[-1] else "#C6DAE7", (634, y), False)
             y += 23
         self._draw_text(s, "索敌：最大生命值 · START 暂停／商店", 12, "#7F9AAA", (944, 706), False, "midright")
+        if g.announce and g.time <= g.announce_until:
+            banner = pygame.Rect(285, 58, 390, 38)
+            self._panel(s, banner, fill="#123040", outline=GOLD, radius=12, width=2)
+            self._draw_text(s, _clip_text(g.announce, self.F(18), 360), 18, GOLD_LIGHT, banner.center, True, "center")
+
+    def _draw_tutorial_overlay(self) -> None:
+        s = self.canvas
+        shade = pygame.Surface((CANVAS_W, CANVAS_H), pygame.SRCALPHA)
+        shade.fill((3, 9, 14, 242))
+        s.blit(shade, (0, 0))
+        panel = pygame.Rect(90, 54, 780, 612)
+        self._panel(s, panel, fill="#08151F", outline=LINE_BRIGHT, radius=24, width=2)
+        pages = self._tutorial_pages()
+        idx = self.tutorial_page % len(pages)
+        title, lines = pages[idx]
+        self._draw_text(s, "新手指南", 38, GOLD_LIGHT, (CANVAS_W // 2, 82), True, "center")
+        self._draw_text(s, title, 27, TEXT, (CANVAS_W // 2, 140), True, "center")
+        pygame.draw.line(s, rgb("#36566A"), (150, 184), (810, 184), 1)
+        y = 208
+        for line in lines:
+            wrapped = _wrap_text(line, self.F(20), 664)
+            for li, row in enumerate(wrapped):
+                if li == 0:
+                    self._draw_text(s, "·", 20, GOLD, (138, y), True)
+                self._draw_text(s, row, 20, "#C9DCE8", (164, y), False)
+                y += 29
+            y += 9
+        for i in range(len(pages)):
+            col = GOLD if i == idx else "#314A5A"
+            pygame.draw.circle(s, rgb(col), (CANVAS_W // 2 - (len(pages) - 1) * 10 + i * 20, 558), 4)
+        if idx == len(pages) - 1:
+            hint = "←／→ 翻页 · A 完成 · B 关闭"
+        else:
+            hint = "←／→ 翻页 · A 下一步 · B 关闭"
+        self._draw_text(s, hint, 19, GOLD_LIGHT, (CANVAS_W // 2, 590), True, "center")
+        self._draw_text(s, f"{idx + 1} / {len(pages)} · 随时可在标题画面按 Y 再次打开", 14, MUTED, (CANVAS_W // 2, 630), False, "center")
 
     def _draw_pause_overlay(self) -> None:
         s = self.canvas
@@ -1494,8 +1591,8 @@ class App:
         panel = pygame.Rect(190, 120, 580, 470)
         self._panel(s, panel, fill="#0B1B26", outline=LINE_BRIGHT, radius=24, width=2)
         self._draw_text(s, "已暂停", 46, GOLD_LIGHT, (CANVAS_W // 2, 166), True, "center")
-        self._draw_text(s, "对局已冻结。可打开装备商店，或结束这局回到标题。", 19, MUTED, (CANVAS_W // 2, 222), False, "center")
-        labels = ["继续游戏", "装备商店", "返回标题"]
+        self._draw_text(s, "对局已冻结。可打开装备商店、开关音效，或结束这局回到标题。", 19, MUTED, (CANVAS_W // 2, 222), False, "center")
+        labels = ["继续游戏", "装备商店", f"音效：{'开' if self.audio.enabled else '关'}", "返回标题"]
         for i, (rect, label) in enumerate(zip(self._pause_button_rects(), labels)):
             selected = i == self.pause_selected
             self._panel(

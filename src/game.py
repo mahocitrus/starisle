@@ -401,6 +401,8 @@ class Game:
         self.particles: list[Particle] = []
         self.floaters: list[FloatingText] = []
         self.cues: list[str] = []
+        self.announce = ""
+        self.announce_until = 0.0
         self.shake = 0.0
         self.pending: list[PendingEffect] = []
         self.projectiles: list[Projectile] = []
@@ -467,6 +469,11 @@ class Game:
         self.log.append(LogEntry(self.time, text))
         if len(self.log) > 40:
             self.log = self.log[-40:]
+
+    def add_announcement(self, text: str, duration: float = 2.6) -> None:
+        """A short, high-priority centre banner for objectives and fight results."""
+        self.announce = text
+        self.announce_until = self.time + duration
 
     def add_beam(self, ax: float, ay: float, bx: float, by: float, color: tuple[int, int, int], ttl: float = 0.12) -> None:
         self.beams.append(BeamFX(ax, ay, bx, by, color, ttl))
@@ -771,6 +778,10 @@ class Game:
             if source is self.human:
                 self.cue("kill_confirm")
             self.add_log(f"{target.name} 被击败")
+            if isinstance(source, Hero) and source.team == 1 - victim_team:
+                self.add_announcement(f"{'蓝' if source.team == 0 else '红'}方击杀 · {source.name} 击败了 {target.name}", 2.4)
+            else:
+                self.add_announcement(f"{'蓝' if victim_team == 0 else '红'}方 {target.name} 倒下了", 2.4)
             enemy_team = 1 - victim_team
             if enemy_team in (0, 1):
                 if isinstance(source, Hero) and source.team == enemy_team:
@@ -803,6 +814,7 @@ class Game:
         if target.kind == "tower":
             enemy_team = 1 - victim_team
             self.add_log(f"{'蓝' if victim_team == 0 else '红'}方门塔倒塌")
+            self.add_announcement(f"{'蓝' if victim_team == 0 else '红'}方门塔被摧毁", 2.8)
             self.add_particles(target.x, target.y, (255, 192, 104), 24, speed=240.0, ttl=0.8, size=4.0)
             self.add_particles(target.x, target.y, (255, 241, 200), 8, speed=150.0, ttl=0.55, size=2.8)
             self.add_fx(target.x, target.y, 70, (255, 210, 120), 0.55)
@@ -814,9 +826,11 @@ class Game:
                     self.gain_gold(h, 75.0)
             if self.core_open(victim_team):
                 self.add_log(f"{'蓝' if victim_team == 0 else '红'}方核心护盾解除")
+                self.add_announcement(f"{'蓝' if victim_team == 0 else '红'}方核心护盾解除 · 可以攻击核心了", 3.0)
             return
         if target.kind == "core":
             self.add_log(f"{'蓝' if victim_team == 0 else '红'}方核心被摧毁")
+            self.add_announcement(f"{'蓝' if victim_team == 0 else '红'}方核心被摧毁 · 对局结束", 3.0)
             self.add_particles(target.x, target.y, (255, 215, 135), 32, speed=280.0, ttl=1.0, size=4.5)
             self.add_particles(target.x, target.y, (255, 250, 230), 10, speed=170.0, ttl=0.7, size=3.0)
             self.add_shake(14.0)
@@ -849,6 +863,7 @@ class Game:
             return
         if target.kind == "boss":
             self.add_log(f"中央 Boss 被{'蓝' if killer_team == 0 else '红'}方击杀：全队 +1 升级点")
+            self.add_announcement(f"{'蓝' if killer_team == 0 else '红'}方击杀中央 Boss · 全队 +1 升级点", 3.2)
             self.add_particles(target.x, target.y, (255, 210, 110), 26, speed=250.0, ttl=0.9, size=4.2)
             self.add_particles(target.x, target.y, (255, 246, 215), 8, speed=160.0, ttl=0.6, size=2.8)
             self.add_shake(8.0)
@@ -1346,6 +1361,7 @@ class Game:
         self.add_shake(6.0)
         self.cue("boss_spawn")
         self.add_log(f"{'5:00' if idx == 0 else '10:00'} 中央 Boss 已出现，击杀后全队每人 +1 升级点")
+        self.add_announcement("中央 Boss 降临 · 击杀后全队 +1 升级点", 3.2)
 
     def _maybe_spawn_boss(self) -> None:
         while self.next_boss_idx < len(BOSS_SPAWN_TIMES) and self.time >= BOSS_SPAWN_TIMES[self.next_boss_idx]:
