@@ -297,6 +297,7 @@ struct GameState {
     pad: PadInputProcessor,
     vfx: VfxState,
     player_hero_idx: usize,
+    death_cam_pos: Option<xianting_sim::math::Vec2>,
     prev_player_level: u8,
     prev_player_tiers: [u8; 3],
     prev_outcome: MatchOutcome,
@@ -319,6 +320,7 @@ impl GameState {
         self.pad = PadInputProcessor::default();
         self.vfx = VfxState::default();
         self.player_hero_idx = 0; // Player is always Blue #1 (their drafted hero)
+        self.death_cam_pos = None;
         self.prev_player_level = self.world.heroes[0].level;
         self.prev_player_tiers = self.world.heroes[0].skill_tiers();
         self.prev_outcome = MatchOutcome::Ongoing;
@@ -330,7 +332,7 @@ impl GameState {
     }
 
     fn ingest_sim_events(&mut self) {
-        let player_pos = self.world.heroes[self.player_hero_idx].pos;
+        let player_pos = self.death_cam_pos.unwrap_or(self.world.heroes[self.player_hero_idx].pos);
         let now = self.elapsed;
         for &ev in &self.world.events {
             match ev {
@@ -557,6 +559,7 @@ impl GameState {
                         self.player_hero_idx = (self.player_hero_idx + 1) % 3;
                     }
                     if self.player_hero_idx != prev_idx {
+                        self.death_cam_pos = None;
                         let ph = &self.world.heroes[self.player_hero_idx];
                         self.prev_player_level = ph.level;
                         self.prev_player_tiers = ph.skill_tiers();
@@ -642,6 +645,31 @@ impl GameState {
                             }
                         }
                     }
+
+                    // Free camera panning with D-pad / directional keys while player hero is dead
+                    let player_hero = &self.world.heroes[self.player_hero_idx];
+                    if player_hero.alive {
+                        self.death_cam_pos = None;
+                    } else {
+                        let map_w = self.world.map.width;
+                        let map_h = self.world.map.height;
+                        let mut cam = self.death_cam_pos.unwrap_or_else(|| {
+                            clamp_match_camera(player_hero.pos, sw as f32, sh as f32, map_w, map_h)
+                        });
+                        if !match_ended && !self.show_overlay_menu && self.pad.active_upgrade().is_none() {
+                            let pan_dir = sampled.raw.move_vec().quantize_8_dir();
+                            if pan_dir.len_sq() > 1e-4 {
+                                cam = clamp_match_camera(
+                                    cam.add(pan_dir.scale(DEATH_CAM_PAN_SPEED * frame_dt)),
+                                    sw as f32,
+                                    sh as f32,
+                                    map_w,
+                                    map_h,
+                                );
+                            }
+                        }
+                        self.death_cam_pos = Some(cam);
+                    }
                 }
             }
         }
@@ -677,6 +705,9 @@ impl GameState {
                 );
             }
             AppScreen::InMatch => {
+                let cam_focus = self
+                    .death_cam_pos
+                    .unwrap_or(self.world.heroes[self.player_hero_idx].pos);
                 draw_match_frame(
                     &mut self.rl,
                     &self.thread,
@@ -684,6 +715,7 @@ impl GameState {
                     &self.vfx,
                     pixel_art,
                     self.player_hero_idx,
+                    cam_focus,
                     &self.pad,
                     self.show_overlay_menu,
                     sfx_muted,
@@ -754,6 +786,7 @@ fn main() {
         pad: PadInputProcessor::default(),
         vfx: VfxState::default(),
         player_hero_idx: 0,
+        death_cam_pos: None,
         prev_player_level: 1,
         prev_player_tiers: [0; 3],
         prev_outcome: MatchOutcome::Ongoing,
@@ -834,6 +867,28 @@ fn draw_backdrop_and_ui<F>(
     draw_ui(&mut d, sw, sh, time);
 }
 
+const DEATH_CAM_PAN_SPEED: f32 = 760.0;
+
+fn match_camera_zoom(sw: f32, sh: f32) -> f32 {
+    (sw / 1140.0).min(sh / 680.0).clamp(0.46, 1.25)
+}
+
+fn clamp_match_camera(
+    pos: xianting_sim::math::Vec2,
+    sw: f32,
+    sh: f32,
+    map_w: f32,
+    map_h: f32,
+) -> xianting_sim::math::Vec2 {
+    let zoom = match_camera_zoom(sw, sh);
+    let half_vw = (sw * 0.5) / zoom;
+    let half_vh = (sh * 0.5) / zoom;
+    xianting_sim::math::Vec2::new(
+        pos.x.clamp(half_vw.min(map_w * 0.5), (map_w - half_vw).max(map_w * 0.5)),
+        pos.y.clamp(half_vh.min(map_h * 0.5), (map_h - half_vh).max(map_h * 0.5)),
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_match_frame(
     rl: &mut RaylibHandle,
@@ -842,6 +897,7 @@ fn draw_match_frame(
     vfx: &VfxState,
     pixel_art: &PixelAtlas,
     player_hero_idx: usize,
+    cam_focus: xianting_sim::math::Vec2,
     pad: &PadInputProcessor,
     show_overlay_menu: bool,
     sfx_muted: bool,
@@ -851,16 +907,12 @@ fn draw_match_frame(
 ) {
     let sw = rl.get_screen_width() as f32;
     let sh = rl.get_screen_height() as f32;
-    let zoom = (sw / 1140.0).min(sh / 680.0).clamp(0.46, 1.25);
-    let focus = world.heroes[player_hero_idx].pos;
+    let zoom = match_camera_zoom(sw, sh);
     let half_vw = (sw * 0.5) / zoom;
     let half_vh = (sh * 0.5) / zoom;
-    let cam_x = focus
-        .x
-        .clamp(half_vw.min(world.map.width * 0.5), (world.map.width - half_vw).max(world.map.width * 0.5));
-    let cam_y = focus
-        .y
-        .clamp(half_vh.min(world.map.height * 0.5), (world.map.height - half_vh).max(world.map.height * 0.5));
+    let clamped = clamp_match_camera(cam_focus, sw, sh, world.map.width, world.map.height);
+    let cam_x = clamped.x;
+    let cam_y = clamped.y;
     let min_x = cam_x - half_vw - 90.0;
     let max_x = cam_x + half_vw + 90.0;
     let min_y = cam_y - half_vh - 90.0;
