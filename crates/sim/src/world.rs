@@ -1261,6 +1261,11 @@ impl SimWorld {
         let team = self.heroes[i].team;
         let boss_tier = self.team_boss_buffs[team.index()].tier;
 
+        // Apply upgrade command first (never pauses, and works while dead/respawning)
+        if let Some((slot, choice)) = cmd.upgrade_skill {
+            self.heroes[i].apply_upgrade(slot, choice);
+        }
+
         if !self.heroes[i].alive {
             if self.heroes[i].respawn_ticks > 0 {
                 self.heroes[i].respawn_ticks -= 1;
@@ -1284,11 +1289,6 @@ impl SimWorld {
                 h.frost_stacks = 0;
             }
             return;
-        }
-
-        // Apply upgrade command first (never pauses)
-        if let Some((slot, choice)) = cmd.upgrade_skill {
-            self.heroes[i].apply_upgrade(slot, choice);
         }
 
         // Tick timers & cooldowns

@@ -727,4 +727,29 @@ mod tests {
             w.minions[0].hp
         );
     }
+
+    #[test]
+    fn skill_upgrade_works_while_dead() {
+        let mut w = SimWorld::new(
+            [HeroId::Cen, HeroId::Pan, HeroId::Lan],
+            [HeroId::Li, HeroId::Pan, HeroId::Mo],
+            808,
+        );
+        w.heroes[0].grant_skill_point();
+        w.heroes[0].alive = false;
+        w.heroes[0].hp = 0.0;
+        w.heroes[0].respawn_ticks = 180;
+        let sp_before = w.heroes[0].skill_points;
+        assert!(sp_before >= 1, "Hero should have at least 1 skill point");
+        assert_eq!(w.heroes[0].upgrades[0].tier, 0);
+
+        let mut cmds = [HeroCommand::default(); 6];
+        cmds[0].upgrade_skill = Some((0, UpgradeChoice::Left));
+        w.step(&cmds);
+
+        assert!(!w.heroes[0].alive, "Upgrading while dead must not revive the hero");
+        assert_eq!(w.heroes[0].hp, 0.0, "Dead hero HP must remain 0 after upgrade");
+        assert_eq!(w.heroes[0].upgrades[0].tier, 1, "Skill upgrade must apply while dead");
+        assert_eq!(w.heroes[0].skill_points, sp_before - 1);
+    }
 }
