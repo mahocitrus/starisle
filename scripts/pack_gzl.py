@@ -113,17 +113,17 @@ def main() -> None:
 
     manifest_bytes = (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
 
-    # CHECKSUMS lists all archive files except manifest.json and CHECKSUMS itself
-    checksum_lines = [
-        f"{sha256_bytes(data)}  {path}"
-        for path, (data, _) in sorted(payload_files.items())
-    ]
-    checksums_bytes = ("\n".join(checksum_lines) + "\n").encode("utf-8")
-
     all_files: dict[str, tuple[bytes, int]] = {
         "manifest.json": (manifest_bytes, 0o644),
         **payload_files,
     }
+
+    # CHECKSUMS lists every archive file (including manifest.json) except CHECKSUMS itself
+    checksum_lines = [
+        f"{sha256_bytes(data)}  {path}"
+        for path, (data, _) in sorted(all_files.items())
+    ]
+    checksums_bytes = ("\n".join(checksum_lines) + "\n").encode("utf-8")
 
     with zipfile.ZipFile(out_path, "w", compression=zipfile.ZIP_DEFLATED, allowZip64=False) as zf:
         for path, (data, mode) in sorted(all_files.items()):
