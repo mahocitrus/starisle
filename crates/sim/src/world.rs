@@ -191,6 +191,7 @@ pub struct HeroEntity {
     pub last_hit_by: Option<usize>,
     pub last_hit_ticks: u16,
     pub current_target: Option<TargetId>,
+    pub auto_attack_target: Option<TargetId>,
     pub show_all_ranges: bool,
     pub kills: u16,
     pub deaths: u16,
@@ -269,6 +270,7 @@ impl HeroEntity {
             last_hit_by: None,
             last_hit_ticks: 0,
             current_target: None,
+            auto_attack_target: None,
             show_all_ranges: false,
             kills: 0,
             deaths: 0,
@@ -1466,10 +1468,23 @@ impl SimWorld {
         let atk_range = self.heroes[i].attack_range;
         let candidates = self.enemy_candidates(team);
         let best = select_best_target(self.heroes[i].pos, atk_range, &candidates);
-        self.heroes[i].current_target = best.map(|c| c.id);
+        let best_id = best.map(|c| c.id);
+        self.heroes[i].current_target = best_id;
 
-        // Basic attack
-        if cmd.basic_attack && !immobilized && self.heroes[i].attack_cd_ticks == 0 {
+        // Continuous basic attack: pressing Attack once locks onto the current target and
+        // keeps attacking on cooldown until the target changes (dies, leaves range, or switches).
+        if cmd.basic_attack {
+            self.heroes[i].auto_attack_target = best_id;
+        } else if let Some(locked_id) = self.heroes[i].auto_attack_target {
+            if best_id != Some(locked_id) {
+                self.heroes[i].auto_attack_target = None;
+            }
+        }
+
+        if self.heroes[i].auto_attack_target.is_some()
+            && !immobilized
+            && self.heroes[i].attack_cd_ticks == 0
+        {
             if let Some(target) = best {
                 self.perform_basic_attack(i, target, &candidates);
             }
@@ -1992,6 +2007,7 @@ impl SimWorld {
             v.overdrive_ticks = 0;
             v.stat_mods.clear();
             v.slow_ticks = 0;
+            v.auto_attack_target = None;
         }
 
         if let Some(ki) = killer_idx {
@@ -2599,7 +2615,9 @@ impl SimWorld {
         let mut i = 0;
         while i < self.summons.len() {
             if !self.summons[i].alive || self.summons[i].remaining_ticks == 0 {
+                let last_idx = self.summons.len() - 1;
                 self.summons.swap_remove(i);
+                self.remap_auto_attack_on_summon_swap_remove(i, last_idx);
                 continue;
             }
             self.summons[i].remaining_ticks -= 1;
@@ -2649,7 +2667,9 @@ impl SimWorld {
                         let (np, _) = self.resolve_entity_pos(pos.add(dir.scale(spd * DT)), self.summons[i].radius, team);
                         self.summons[i].pos = np;
                         if np.dist(t.pos) <= self.summons[i].radius + t.radius + 14.0 {
+                            let last_idx = self.summons.len() - 1;
                             let s = self.summons.swap_remove(i);
+                            self.remap_auto_attack_on_summon_swap_remove(i, last_idx);
                             self.detonate_bomb_bot(&s, &mut to_spawn);
                             continue;
                         }
@@ -2789,7 +2809,31 @@ impl SimWorld {
                 self.minions[idx].pos = np;
             }
         }
+        for h in &mut self.heroes {
+            if let Some(TargetId::Minion(mi)) = h.auto_attack_target {
+                if mi < self.minions.len() && self.minions[mi].alive {
+                    let new_idx = self.minions[..mi].iter().filter(|m| m.alive).count();
+                    h.auto_attack_target = Some(TargetId::Minion(new_idx));
+                } else {
+                    h.auto_attack_target = None;
+                }
+            }
+        }
         self.minions.retain(|m| m.alive);
+    }
+
+    fn remap_auto_attack_on_summon_swap_remove(&mut self, removed_idx: usize, last_idx: usize) {
+        for h in &mut self.heroes {
+            match h.auto_attack_target {
+                Some(TargetId::Summon(si)) if si == removed_idx => {
+                    h.auto_attack_target = None;
+                }
+                Some(TargetId::Summon(si)) if si == last_idx => {
+                    h.auto_attack_target = Some(TargetId::Summon(removed_idx));
+                }
+                _ => {}
+            }
+        }
     }
 
     fn update_towers_and_cores(&mut self) {

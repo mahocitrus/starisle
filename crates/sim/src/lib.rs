@@ -436,6 +436,63 @@ mod tests {
     }
 
     #[test]
+    fn basic_attack_persists_until_target_changes() {
+        let mut w = SimWorld::new(
+            [HeroId::Cen, HeroId::Pan, HeroId::Lan],
+            [HeroId::Li, HeroId::Pan, HeroId::Mo],
+            909,
+        );
+        // Move past the 2-second opening muster gate
+        w.tick = 150;
+        let p = Vec2::new(2800.0, 1680.0);
+        w.heroes[0].pos = p;
+        // Put enemy Li (max_hp 840) inside Cen's attack range (230)
+        w.heroes[3].pos = Vec2::new(p.x + 150.0, p.y);
+        // Put higher max_hp enemy Pan (max_hp 960) outside range initially
+        w.heroes[4].pos = Vec2::new(p.x + 600.0, p.y);
+        w.heroes[5].pos = Vec2::new(p.x + 900.0, p.y);
+        w.heroes[1].pos = Vec2::new(400.0, 400.0);
+        w.heroes[2].pos = Vec2::new(400.0, 500.0);
+
+        let hp0 = w.heroes[3].hp;
+        // Press basic attack ONCE
+        let mut cmds = [HeroCommand::default(); 6];
+        cmds[0].basic_attack = true;
+        w.step(&cmds);
+        let hp_after_first = w.heroes[3].hp;
+        assert!(hp_after_first < hp0, "First tap should immediately deal basic attack damage");
+        assert_eq!(w.heroes[0].auto_attack_target, Some(TargetId::Hero(3)));
+
+        // Without pressing basic attack again, step through one full attack cooldown + 2 ticks
+        let cd = w.heroes[0].attack_cd_ticks as usize + 2;
+        for _ in 0..cd {
+            w.step(&[HeroCommand::default(); 6]);
+        }
+        let hp_after_second = w.heroes[3].hp;
+        assert!(
+            hp_after_second < hp_after_first,
+            "Should automatically keep attacking same target after cooldown without re-pressing Attack"
+        );
+
+        // Now higher max_hp enemy Pan enters range -> target switches from Hero(3) to Hero(4)
+        w.heroes[4].pos = Vec2::new(p.x + 140.0, p.y);
+        let pan_hp_before = w.heroes[4].hp;
+        w.step(&[HeroCommand::default(); 6]);
+        assert_eq!(
+            w.heroes[0].auto_attack_target, None,
+            "Continuous basic attack must stop automatically when target switches"
+        );
+        // Wait a full cooldown; Pan must NOT be attacked until player presses Attack again
+        for _ in 0..70 {
+            w.step(&[HeroCommand::default(); 6]);
+        }
+        assert!(
+            (w.heroes[4].hp - pan_hp_before).abs() < 1e-3,
+            "New target must not be auto-attacked after target switch without pressing Attack"
+        );
+    }
+
+    #[test]
     fn five_minute_match_pacing_stays_below_lv7() {
         let mut w = SimWorld::new(
             [HeroId::Pan, HeroId::Jing, HeroId::Cen],
