@@ -283,13 +283,13 @@ impl GizletEvdev {
             start |= node.btn_start;
         }
 
-        // Real Gizlet OS handheld layout (Nintendo ABXY):
+        // Real Gizlet OS handheld layout (Nintendo ABXY, standard Linux positional codes):
         //   A (Right) = BTN_EAST (305), B (Bottom) = BTN_SOUTH (304)
-        //   X (Top)   = BTN_WEST (308), Y (Left)   = BTN_NORTH (307)
+        //   X (Top)   = BTN_NORTH (307), Y (Left)  = BTN_WEST (308)
         let a_down = if swap_ab { south } else { east };
         let b_down = if swap_ab { east } else { south };
-        let x_down = west;
-        let y_down = north;
+        let x_down = north;
+        let y_down = west;
 
         let snap = EvdevSnapshot {
             axis_x,
