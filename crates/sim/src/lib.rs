@@ -584,4 +584,147 @@ mod tests {
             w.step(&bcmds);
         }
     }
+
+    #[test]
+    fn pierce_one_projectile_pierces_minion_when_indices_shift() {
+        use crate::map::Lane;
+        use crate::world::{Minion, MinionKind, Projectile};
+
+        let make_minion = |team: Team, pos: Vec2, hp: f32| Minion {
+            team,
+            lane: Lane::Top,
+            kind: MinionKind::Melee,
+            waypoint_idx: 0,
+            pos,
+            max_hp: 420.0,
+            hp,
+            shield: 0.0,
+            radius: 14.0,
+            attack_range: 62.0,
+            attack_damage: 0.0,
+            move_speed: 0.0,
+            xp_value: 35.0,
+            attack_cd_ticks: 999,
+            alive: true,
+        };
+
+        // Case 1: An earlier minion (index 0) dies on the same tick a pierce-1 projectile hits minion 1.
+        // Without remapping projectile.hit_targets, minion 1 shifts to index 0 and gets hit twice,
+        // consuming pierce_left and destroying the arrow before it can reach the target behind it.
+        let mut w = SimWorld::new(
+            [HeroId::Cen, HeroId::Pan, HeroId::Lan],
+            [HeroId::Li, HeroId::Pan, HeroId::Mo],
+            707,
+        );
+        w.tick = 150;
+        let base = Vec2::new(2200.0, 1680.0);
+        w.heroes[0].pos = base;
+        for hi in 1..6 {
+            w.heroes[hi].pos = Vec2::new(400.0, 400.0 + hi as f32 * 50.0);
+        }
+        w.heroes[3].pos = Vec2::new(base.x + 120.0, base.y);
+        let hero_hp0 = w.heroes[3].hp;
+
+        // Index 0: unrelated dying minion; Index 1: surviving enemy minion in front of enemy hero
+        w.minions.push(make_minion(Team::Red, Vec2::new(1000.0, 1000.0), 1.0));
+        w.minions.push(make_minion(Team::Red, Vec2::new(base.x + 50.0, base.y), 420.0));
+
+        w.projectiles.push(Projectile {
+            owner: 0,
+            team: Team::Blue,
+            pos: Vec2::new(base.x + 25.0, base.y),
+            dir: Vec2::new(1.0, 0.0),
+            speed: 760.0,
+            radius: 10.0,
+            remaining_dist: 350.0,
+            traveled_dist: 0.0,
+            damage: 65.0,
+            pierce_left: 1,
+            wall_pierce: false,
+            hero_only: false,
+            slow_ticks: 0,
+            slow_factor: 1.0,
+            knockback: 0.0,
+            wall_slam_stun_ticks: 0,
+            wall_slam_bonus_dmg: 0.0,
+            hook_pull_target: false,
+            hook_pull_self: false,
+            hook_shield_amount: 0.0,
+            apply_frost_stack: false,
+            shatter_pct_max_hp: 0.0,
+            heal_allies_passed: 0.0,
+            distance_bonus_max: 0.0,
+            cen_arrow_stack: false,
+            spawn_laser_trail: false,
+            hit_targets: Vec::new(),
+        });
+
+        // Tick 1: arrow hits minion 1 (still inside its hitbox); also mark minion 0 dead before retain
+        w.minions[0].alive = false;
+        w.step(&[HeroCommand::default(); 6]);
+        assert_eq!(w.minions.len(), 1, "Dead minion 0 should be removed");
+        assert!((w.minions[0].hp - 355.0).abs() < 1e-2, "Minion should take 65 dmg once, got hp {}", w.minions[0].hp);
+
+        // Step remaining ticks for arrow to clear minion and hit enemy hero behind it
+        for _ in 0..12 {
+            w.step(&[HeroCommand::default(); 6]);
+        }
+        assert!(
+            (w.minions[0].hp - 355.0).abs() < 1e-2,
+            "Pierced minion must NOT be hit a second time after index shift (hp {})",
+            w.minions[0].hp
+        );
+        assert!(
+            w.heroes[3].hp < hero_hp0 - 60.0,
+            "Pierce-1 projectile must pierce the minion and hit the hero behind it (hero hp {} vs {})",
+            w.heroes[3].hp,
+            hero_hp0
+        );
+
+        // Case 2: First minion dies on hit and second minion shifts into index 0.
+        // The shifted second minion must NOT be skipped.
+        w.minions.clear();
+        w.projectiles.clear();
+        w.heroes[3].pos = Vec2::new(400.0, 550.0);
+        w.minions.push(make_minion(Team::Red, Vec2::new(base.x + 40.0, base.y), 50.0));
+        w.minions.push(make_minion(Team::Red, Vec2::new(base.x + 100.0, base.y), 420.0));
+        w.projectiles.push(Projectile {
+            owner: 0,
+            team: Team::Blue,
+            pos: Vec2::new(base.x + 15.0, base.y),
+            dir: Vec2::new(1.0, 0.0),
+            speed: 760.0,
+            radius: 10.0,
+            remaining_dist: 300.0,
+            traveled_dist: 0.0,
+            damage: 65.0,
+            pierce_left: 1,
+            wall_pierce: false,
+            hero_only: false,
+            slow_ticks: 0,
+            slow_factor: 1.0,
+            knockback: 0.0,
+            wall_slam_stun_ticks: 0,
+            wall_slam_bonus_dmg: 0.0,
+            hook_pull_target: false,
+            hook_pull_self: false,
+            hook_shield_amount: 0.0,
+            apply_frost_stack: false,
+            shatter_pct_max_hp: 0.0,
+            heal_allies_passed: 0.0,
+            distance_bonus_max: 0.0,
+            cen_arrow_stack: false,
+            spawn_laser_trail: false,
+            hit_targets: Vec::new(),
+        });
+        for _ in 0..15 {
+            w.step(&[HeroCommand::default(); 6]);
+        }
+        assert_eq!(w.minions.len(), 1, "First minion should have died");
+        assert!(
+            (w.minions[0].hp - 355.0).abs() < 1e-2,
+            "Second minion shifting into index 0 must still be hit (hp {})",
+            w.minions[0].hp
+        );
+    }
 }

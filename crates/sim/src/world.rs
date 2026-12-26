@@ -2617,7 +2617,7 @@ impl SimWorld {
             if !self.summons[i].alive || self.summons[i].remaining_ticks == 0 {
                 let last_idx = self.summons.len() - 1;
                 self.summons.swap_remove(i);
-                self.remap_auto_attack_on_summon_swap_remove(i, last_idx);
+                self.remap_targets_on_summon_swap_remove(i, last_idx);
                 continue;
             }
             self.summons[i].remaining_ticks -= 1;
@@ -2669,7 +2669,7 @@ impl SimWorld {
                         if np.dist(t.pos) <= self.summons[i].radius + t.radius + 14.0 {
                             let last_idx = self.summons.len() - 1;
                             let s = self.summons.swap_remove(i);
-                            self.remap_auto_attack_on_summon_swap_remove(i, last_idx);
+                            self.remap_targets_on_summon_swap_remove(i, last_idx);
                             self.detonate_bomb_bot(&s, &mut to_spawn);
                             continue;
                         }
@@ -2809,30 +2809,67 @@ impl SimWorld {
                 self.minions[idx].pos = np;
             }
         }
-        for h in &mut self.heroes {
-            if let Some(TargetId::Minion(mi)) = h.auto_attack_target {
-                if mi < self.minions.len() && self.minions[mi].alive {
-                    let new_idx = self.minions[..mi].iter().filter(|m| m.alive).count();
-                    h.auto_attack_target = Some(TargetId::Minion(new_idx));
-                } else {
-                    h.auto_attack_target = None;
-                }
-            }
-        }
+        self.remap_targets_on_minion_retain();
         self.minions.retain(|m| m.alive);
     }
 
-    fn remap_auto_attack_on_summon_swap_remove(&mut self, removed_idx: usize, last_idx: usize) {
-        for h in &mut self.heroes {
-            match h.auto_attack_target {
-                Some(TargetId::Summon(si)) if si == removed_idx => {
-                    h.auto_attack_target = None;
-                }
-                Some(TargetId::Summon(si)) if si == last_idx => {
-                    h.auto_attack_target = Some(TargetId::Summon(removed_idx));
-                }
-                _ => {}
+    fn remap_hit_targets<F: Fn(TargetId) -> Option<TargetId>>(hits: &mut Vec<TargetId>, f: F) {
+        let mut write = 0;
+        for read in 0..hits.len() {
+            if let Some(mapped) = f(hits[read]) {
+                hits[write] = mapped;
+                write += 1;
             }
+        }
+        hits.truncate(write);
+    }
+
+    fn remap_targets_on_minion_retain(&mut self) {
+        let mut next_idx = 0usize;
+        let mut remap = Vec::with_capacity(self.minions.len());
+        for m in &self.minions {
+            if m.alive {
+                remap.push(Some(next_idx));
+                next_idx += 1;
+            } else {
+                remap.push(None);
+            }
+        }
+        let map_id = |id: TargetId| -> Option<TargetId> {
+            match id {
+                TargetId::Minion(mi) => remap.get(mi).and_then(|&n| n).map(TargetId::Minion),
+                other => Some(other),
+            }
+        };
+        for h in &mut self.heroes {
+            h.auto_attack_target = h.auto_attack_target.and_then(map_id);
+            h.current_target = h.current_target.and_then(map_id);
+            if let Some(dash) = &mut h.dash {
+                Self::remap_hit_targets(&mut dash.hit_targets, map_id);
+            }
+        }
+        for p in &mut self.projectiles {
+            Self::remap_hit_targets(&mut p.hit_targets, map_id);
+        }
+    }
+
+    fn remap_targets_on_summon_swap_remove(&mut self, removed_idx: usize, last_idx: usize) {
+        let map_id = |id: TargetId| -> Option<TargetId> {
+            match id {
+                TargetId::Summon(si) if si == removed_idx => None,
+                TargetId::Summon(si) if si == last_idx => Some(TargetId::Summon(removed_idx)),
+                other => Some(other),
+            }
+        };
+        for h in &mut self.heroes {
+            h.auto_attack_target = h.auto_attack_target.and_then(map_id);
+            h.current_target = h.current_target.and_then(map_id);
+            if let Some(dash) = &mut h.dash {
+                Self::remap_hit_targets(&mut dash.hit_targets, map_id);
+            }
+        }
+        for p in &mut self.projectiles {
+            Self::remap_hit_targets(&mut p.hit_targets, map_id);
         }
     }
 

@@ -133,8 +133,8 @@ impl MainMenuState {
         );
 
         let sub = match lang {
-            Lang::Zh => "3v3 浮空岛竞技场  |  v0.26.4 双语版",
-            Lang::En => "3v3 SKY-ISLE ARENA  |  v0.26.4",
+            Lang::Zh => "3v3 浮空岛竞技场  |  v0.26.5 双语版",
+            Lang::En => "3v3 SKY-ISLE ARENA  |  v0.26.5",
         };
         let sub_fs = if compact { 13 } else { 18 };
         let sub_w = font.measure_text(sub, sub_fs);
