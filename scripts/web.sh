@@ -27,6 +27,7 @@ extra_link_args=(
   -C "link-arg=--js-library" -C "link-arg=$ROOT_DIR/web/bridge.js"
   -C "link-arg=-sALLOW_MEMORY_GROWTH=1"
   -C "link-arg=-sUSE_GLFW=3"
+  -C "link-arg=-sEXIT_RUNTIME=0"
 )
 if [ "$(printf '%s\n' "3.1.27" "$emcc_ver" | sort -V | head -n 1)" = "3.1.27" ]; then
   extra_link_args+=(-C "link-arg=-sSTACK_SIZE=4194304")

@@ -771,7 +771,11 @@ fn main() {
     {
         let boxed = Box::into_raw(Box::new(state));
         unsafe {
-            emscripten_set_main_loop_arg(emscripten_frame, boxed as *mut std::ffi::c_void, 0, 1);
+            // Keep simulate_infinite_loop = 0: Emscripten 4.x's `throw "unwind"` interacts with
+            // Rust's -fwasm-exceptions landing pads and runs CloseWindow() (unloading the default
+            // shader/textures and shrinking the canvas to 1x1) before Frame 1. `state` is already
+            // leaked onto the heap via Box::into_raw, so returning from main() is safe.
+            emscripten_set_main_loop_arg(emscripten_frame, boxed as *mut std::ffi::c_void, 0, 0);
         }
     }
 
