@@ -1,4 +1,6 @@
 mod audio;
+#[cfg(all(target_os = "linux", feature = "gizlet-drm"))]
+mod gizlet_evdev;
 mod i18n;
 mod pixel_art;
 mod render_entities;
@@ -89,7 +91,13 @@ struct NavLatch {
     back: bool,
 }
 
-fn sample_controls(rl: &RaylibHandle, swap_ab: bool, latch: &mut NavLatch) -> SampledControls {
+fn sample_controls(
+    rl: &RaylibHandle,
+    swap_ab: bool,
+    latch: &mut NavLatch,
+    #[cfg(all(target_os = "linux", feature = "gizlet-drm"))]
+    evdev: &mut gizlet_evdev::GizletEvdev,
+) -> SampledControls {
     let mut mx = 0.0f32;
     let mut my = 0.0f32;
     let mut attack_down = false;
@@ -177,6 +185,58 @@ fn sample_controls(rl: &RaylibHandle, swap_ab: bool, latch: &mut NavLatch) -> Sa
         || rl.is_key_down(KeyboardKey::KEY_BACKSPACE)
         || rl.is_key_down(KeyboardKey::KEY_I);
 
+    #[cfg(all(target_os = "linux", feature = "gizlet-drm"))]
+    {
+        let snap = evdev.poll(swap_ab);
+        if snap.axis_x.abs() > 0.22 {
+            mx = snap.axis_x;
+        }
+        if snap.axis_y.abs() > 0.22 {
+            my = snap.axis_y;
+        }
+        if snap.dpad_left {
+            mx = -1.0;
+            nav_left = true;
+        }
+        if snap.dpad_right {
+            mx = 1.0;
+            nav_right = true;
+        }
+        if snap.dpad_up {
+            my = -1.0;
+            nav_up = true;
+        }
+        if snap.dpad_down {
+            my = 1.0;
+            nav_down = true;
+        }
+        if snap.axis_x < -0.55 {
+            nav_left = true;
+        }
+        if snap.axis_x > 0.55 {
+            nav_right = true;
+        }
+        if snap.axis_y < -0.55 {
+            nav_up = true;
+        }
+        if snap.axis_y > 0.55 {
+            nav_down = true;
+        }
+
+        attack_down |= snap.a_down;
+        skill_down[0] |= snap.x_down;
+        skill_down[1] |= snap.y_down;
+        skill_down[2] |= snap.b_down;
+
+        nav_confirm |= snap.a_down || snap.start_down;
+        nav_back |= snap.b_down;
+
+        toggle_menu_pressed |= snap.start_pressed;
+        cycle_hero_pressed |= snap.select_pressed || snap.tl_pressed || snap.tr_pressed;
+        restart_pressed |= snap.select_pressed && snap.start_down;
+    }
+
+    #[cfg(not(all(target_os = "linux", feature = "gizlet-drm")))]
     if rl.is_gamepad_available(0) {
         let ax = rl.get_gamepad_axis_movement(0, GamepadAxis::GAMEPAD_AXIS_LEFT_X);
         let ay = rl.get_gamepad_axis_movement(0, GamepadAxis::GAMEPAD_AXIS_LEFT_Y);
@@ -305,6 +365,8 @@ struct GameState {
     accum: f32,
     elapsed: f32,
     show_overlay_menu: bool,
+    #[cfg(all(target_os = "linux", feature = "gizlet-drm"))]
+    evdev: gizlet_evdev::GizletEvdev,
     #[cfg(target_os = "emscripten")]
     web_fb: (i32, i32),
     #[cfg(target_os = "emscripten")]
@@ -503,7 +565,13 @@ impl GameState {
 
         let sw = self.rl.get_screen_width();
         let sh = self.rl.get_screen_height();
-        let sampled = sample_controls(&self.rl, self.swap_ab, &mut self.nav_latch);
+        let sampled = sample_controls(
+            &self.rl,
+            self.swap_ab,
+            &mut self.nav_latch,
+            #[cfg(all(target_os = "linux", feature = "gizlet-drm"))]
+            &mut self.evdev,
+        );
 
         match &mut self.screen {
             AppScreen::MainMenu(menu) => {
@@ -828,6 +896,8 @@ fn main() {
         accum: 0.0,
         elapsed: 0.0,
         show_overlay_menu: false,
+        #[cfg(all(target_os = "linux", feature = "gizlet-drm"))]
+        evdev: gizlet_evdev::GizletEvdev::open_all(),
         #[cfg(target_os = "emscripten")]
         web_fb: (init_w, init_h),
         #[cfg(target_os = "emscripten")]
