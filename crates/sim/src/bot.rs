@@ -1,28 +1,28 @@
-use crate::hero::{effective_skill_range, hero_spec};
+use crate::hero::{effective_skill_range, hero_spec, HeroId};
 use crate::input::{HeroCommand, UpgradeChoice};
 use crate::map::{Lane, MapLayout, Team};
 use crate::math::Vec2;
-use crate::targeting::select_best_target;
 use crate::world::{SimWorld, TelegraphShape, TowerKind};
 
-/// v2.1 Tactical Bot AI for 5600x3360 twin-tower arena, 6 jungle camps, and 10 heroes.
+/// v2.2 Tactical Bot AI for 5600x3360 twin-tower arena, 6 jungle camps, and 10 heroes.
+/// Zero-allocation hot path, tower-aggro safety, and recast awareness.
 pub fn decide_bot_command(world: &SimWorld, hero_index: usize) -> HeroCommand {
     let h = &world.heroes[hero_index];
-    if !h.alive || world.tick < 120 {
+    if world.tick < 120 {
         return HeroCommand::default();
     }
 
     let mut cmd = HeroCommand::default();
-    let spec = hero_spec(h.id);
 
-    // 1. Spend skill points: unlock all 3 skills or rush a Tier-3 depending on hero index.
+    // 1. Spend skill points even while dead/respawning (matches v0.26.7 dead-upgrade rule).
+    // Use team-relative slot (hero_index % 3) so Blue (0..3) and Red (3..6) have identical build symmetry.
+    let team_slot = hero_index % 3;
     if h.skill_points > 0 {
-        let priority = if hero_index % 2 == 0 {
+        let priority = if team_slot % 2 == 0 {
             [0usize, 1, 2]
         } else {
             [0usize, 2, 1]
         };
-        // First unlock S1 (Lv.0 -> Lv.1), then either unlock remaining or push to Lv.3
         let mut chosen_slot = None;
         for &slot in &priority {
             if h.upgrades[slot].tier == 0 {
@@ -39,7 +39,7 @@ pub fn decide_bot_command(world: &SimWorld, hero_index: usize) -> HeroCommand {
             }
         }
         if let Some(slot) = chosen_slot {
-            let choice = if (hero_index + slot + h.upgrades[slot].tier as usize) % 2 == 0 {
+            let choice = if (team_slot + slot + h.upgrades[slot].tier as usize) % 2 == 0 {
                 UpgradeChoice::Left
             } else {
                 UpgradeChoice::Right
@@ -47,6 +47,12 @@ pub fn decide_bot_command(world: &SimWorld, hero_index: usize) -> HeroCommand {
             cmd.upgrade_skill = Some((slot, choice));
         }
     }
+
+    if !h.alive {
+        return cmd;
+    }
+
+    let spec = hero_spec(h.id);
 
     // 2. Telegraph & projectile dodge vector.
     let dodge = compute_dodge_vector(world, hero_index);
@@ -57,8 +63,21 @@ pub fn decide_bot_command(world: &SimWorld, hero_index: usize) -> HeroCommand {
     let slot = hero_index % 3;
     let assigned_lane = if slot == 0 { Lane::Top } else { Lane::Bottom };
 
+    let nearby_orb = if hp_ratio >= 0.28 && hp_ratio < 0.68 {
+        world
+            .healing_orbs
+            .iter()
+            .filter(|o| o.alive && o.pos.dist_sq(h.pos) <= 520.0 * 520.0)
+            .min_by(|a, b| a.pos.dist_sq(h.pos).total_cmp(&b.pos.dist_sq(h.pos)))
+            .map(|o| o.pos)
+    } else {
+        None
+    };
+
     let macro_target = if hp_ratio < 0.28 {
         fountain
+    } else if let Some(orb_pos) = nearby_orb {
+        orb_pos
     } else if world.boss.alive && hp_ratio > 0.45 && world.tick > 18000 {
         world.boss.pos
     } else if slot == 1 && hp_ratio > 0.50 {
@@ -79,10 +98,9 @@ pub fn decide_bot_command(world: &SimWorld, hero_index: usize) -> HeroCommand {
 
     let steer_target = next_nav_waypoint(&world.map, h.pos, macro_target, h.team, assigned_lane);
 
-    // 4. Combat engagement & dynamic max-HP/range spacing.
+    // 4. Combat engagement & dynamic max-HP/range spacing (zero-alloc targeting).
     let atk_range = h.attack_range;
-    let candidates = world.enemy_candidates(h.team);
-    let target = select_best_target(h.pos, atk_range.max(360.0), &candidates);
+    let target = world.select_best_enemy(h.team, h.pos, atk_range.max(360.0), true);
 
     let mut desired_move = steer_target.sub(h.pos).normalize_or(Vec2::ZERO);
 
@@ -116,12 +134,22 @@ pub fn decide_bot_command(world: &SimWorld, hero_index: usize) -> HeroCommand {
                 desired_move = to_target;
             }
 
-            // Cast unlocked ready skills only when a non-structure enemy is in effective range.
-            let skill_candidates = world.enemy_non_structure_candidates(h.team);
+            // Cast unlocked ready skills (or active recasts) when a non-structure enemy is in range.
             for s in [0usize, 1, 2] {
-                if h.upgrades[s].is_unlocked() && h.skill_charges[s] > 0 {
+                if !h.upgrades[s].is_unlocked() {
+                    continue;
+                }
+                let recast_ready = match (h.id, s) {
+                    (HeroId::Jing, 1) => h.mirror.map_or(false, |m| m.remaining_ticks <= 45 || hp_ratio < 0.42),
+                    (HeroId::Jing, 2) => h.return_dash_ticks > 0 && hp_ratio < 0.45,
+                    (HeroId::Jin, 1) => h.furnace_ticks > 0 && h.furnace_detonate && h.furnace_ticks <= 90,
+                    (HeroId::Mo, 1) => world.temp_walls.iter().any(|tw| tw.owner == hero_index && tw.shatter_dmg > 0.0 && tw.remaining_ticks <= 60),
+                    (HeroId::Kui, 2) => h.overdrive_ticks > 0 && h.overdrive_recast_detonate && h.overdrive_ticks <= 60,
+                    _ => false,
+                };
+                if h.skill_charges[s] > 0 || recast_ready {
                     let s_range = effective_skill_range(h.id, s, &h.upgrades[s]);
-                    if select_best_target(h.pos, s_range, &skill_candidates).is_some() {
+                    if world.select_best_enemy(h.team, h.pos, s_range, false).is_some() {
                         cmd.cast_skill = Some(s);
                         break;
                     }
@@ -241,7 +269,7 @@ fn compute_dodge_vector(world: &SimWorld, hero_index: usize) -> Vec2 {
     let mut evade = Vec2::ZERO;
 
     for t in &world.telegraphs {
-        if t.team == h.team {
+        if !t.is_neutral && t.team == h.team {
             continue;
         }
         match t.shape {

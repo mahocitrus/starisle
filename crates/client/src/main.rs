@@ -372,6 +372,10 @@ impl GameState {
                         let vol = (0.48 * (1.0 - dist / 760.0)).clamp(0.14, 0.48);
                         let pitch = if is_hero { 1.04 } else { 0.94 };
                         self.sfx.play(SfxId::Hit, vol, pitch, now);
+                        if is_hero && !absorbed && amount >= 180.0 && dist < 560.0 {
+                            let falloff = (1.0 - dist / 560.0).clamp(0.25, 1.0);
+                            self.vfx.trigger_shake(2.8 * falloff, 0.11);
+                        }
                     }
                 }
                 VisualEvent::Heal { pos, amount } => {
@@ -384,6 +388,16 @@ impl GameState {
                             max_life: 0.65,
                             scale: 14,
                         });
+                    }
+                    if amount >= 60.0 && pos.dist(player_pos) < 760.0 {
+                        self.vfx.rings.push(RingVfx {
+                            pos,
+                            max_radius: 36.0,
+                            color: Color::new(96, 255, 178, 225),
+                            life: 0.24,
+                            max_life: 0.24,
+                        });
+                        self.vfx.spawn_burst(pos, Color::new(118, 255, 192, 255), 6, 110.0);
                     }
                 }
                 VisualEvent::AttackBeam { from, to, team, is_tower } => {
@@ -425,6 +439,11 @@ impl GameState {
                         self.vfx.spawn_burst(pos, col, 10, 185.0);
                         let vol = (0.68 * (1.0 - dist / 1100.0)).clamp(0.18, 0.68);
                         self.sfx.play(SfxId::Explosion, vol, 1.0, now);
+                        if dist < 850.0 {
+                            let falloff = (1.0 - dist / 850.0).clamp(0.2, 1.0);
+                            let mag = (radius / 38.0).clamp(2.4, 6.2) * falloff;
+                            self.vfx.trigger_shake(mag, 0.18);
+                        }
                     }
                 }
                 VisualEvent::Banner { kind, team } => {
@@ -439,10 +458,12 @@ impl GameState {
                         }
                         BannerKind::TowerDestroyed => {
                             self.sfx.play(SfxId::TowerDown, 0.78, 1.0, now);
+                            self.vfx.trigger_shake(4.8, 0.22);
                             Color::GOLD
                         }
                         BannerKind::BossSlain(_) => {
                             self.sfx.play(SfxId::LevelUp, 0.80, 0.92, now);
+                            self.vfx.trigger_shake(5.2, 0.24);
                             Color::GOLD
                         }
                         BannerKind::BossSpawned(_) => {
@@ -606,10 +627,10 @@ impl GameState {
                         // Player action & progression SFX
                         let ph = &self.world.heroes[p_idx];
                         if ph.attack_cd_ticks > prev_atk_cd {
-                            let sfx_id = if ph.attack_range <= 125.0 {
-                                SfxId::AttackMelee
-                            } else {
+                            let sfx_id = if xianting_sim::hero::hero_spec(ph.id).is_ranged {
                                 SfxId::AttackRanged
+                            } else {
+                                SfxId::AttackMelee
                             };
                             self.sfx.play(sfx_id, 0.55, 1.0, self.elapsed);
                         }
@@ -918,8 +939,9 @@ fn draw_match_frame(
     let min_y = cam_y - half_vh - 90.0;
     let max_y = cam_y + half_vh + 90.0;
 
+    let (sx, sy) = vfx.shake_offset(time);
     let camera = Camera2D {
-        offset: Vector2::new(sw * 0.5, sh * 0.5),
+        offset: Vector2::new(sw * 0.5 + sx, sh * 0.5 + sy),
         target: Vector2::new(cam_x, cam_y),
         rotation: 0.0,
         zoom,

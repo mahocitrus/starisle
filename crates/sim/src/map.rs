@@ -105,6 +105,12 @@ impl WallRect {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct SpeedPad {
+    pub pos: Vec2,
+    pub radius: f32,
+}
+
 /// v2.1 5600x3360 twin-lane octagonal arena with 180-degree rotational symmetry.
 #[derive(Debug, Clone)]
 pub struct MapLayout {
@@ -256,6 +262,24 @@ impl MapLayout {
 
     pub fn boss_pos(&self) -> Vec2 {
         Vec2::new(self.width * 0.5, self.height * 0.5)
+    }
+
+    /// 4 symmetric Wind Speed Pads positioned in the jungle-to-lane corridors.
+    pub fn speed_pads(&self) -> [SpeedPad; 4] {
+        [
+            SpeedPad { pos: Vec2::new(1993.0, 793.0), radius: 52.0 },
+            SpeedPad { pos: Vec2::new(3607.0, 793.0), radius: 52.0 },
+            SpeedPad { pos: Vec2::new(1993.0, 2567.0), radius: 52.0 },
+            SpeedPad { pos: Vec2::new(3607.0, 2567.0), radius: 52.0 },
+        ]
+    }
+
+    /// 2 symmetric contested Lane Healing Orbs on the outer rim of Top & Bottom lane midpoints.
+    pub fn healing_orb_positions(&self) -> [Vec2; 2] {
+        [
+            Vec2::new(self.width * 0.5, 355.0),
+            Vec2::new(self.width * 0.5, self.height - 355.0),
+        ]
     }
 
     /// Arched twin-lane waypoints passing through both outer and gate towers.

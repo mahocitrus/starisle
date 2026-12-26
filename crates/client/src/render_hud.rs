@@ -100,22 +100,25 @@ pub fn draw_hud(
             Lang::Zh => format!("复活倒计时：{} 秒", secs.max(1)),
             Lang::En => format!("RESPAWNING IN {}s", secs.max(1)),
         };
-        let fs = if compact { 15 } else { 20 };
+        let fs = if compact { 14 } else { 18 };
         let tw = font.measure_text(&msg, fs);
-        let bw = tw + 30;
-        let bh = if compact { 28 } else { 38 };
-        d.draw_rectangle((sw - bw) / 2, sh / 2 - bh / 2, bw, bh, Color::new(120, 22, 24, 215));
-        d.draw_rectangle_lines(
-            (sw - bw) / 2,
-            sh / 2 - bh / 2,
-            bw,
-            bh,
-            Color::new(255, 190, 120, 235),
-        );
-        font.draw_text(&msg, (sw - tw) / 2, sh / 2 - fs / 2, fs, Color::RAYWHITE);
+        let bw = tw + 28;
+        let bh = if compact { 26 } else { 34 };
+        let bx = (sw - bw) / 2;
+        let by = if vfx.banner_timer > 0.0 && !vfx.banner_text.is_empty() {
+            if compact { 72 } else { 94 }
+        } else if compact {
+            44
+        } else {
+            58
+        };
+        d.draw_rectangle(bx, by, bw, bh, Color::new(120, 22, 24, 215));
+        d.draw_rectangle_lines(bx, by, bw, bh, Color::new(255, 190, 120, 235));
+        font.draw_text(&msg, (sw - tw) / 2, by + (bh - fs) / 2, fs, Color::RAYWHITE);
     }
 
-    let deck_top = draw_bottom_skill_deck(d, h, sw, sh, compact, font, lang);
+    let boss_tier = world.team_boss_buffs[h.team.index()].tier;
+    let deck_top = draw_bottom_skill_deck(d, h, boss_tier, sw, sh, compact, font, lang);
 
     // Non-Pausing Live Upgrade Popup (0->1 unlock + 1->2 + 2->3)
     if let Some(popup) = pad.active_upgrade() {
@@ -469,6 +472,13 @@ fn draw_minimap(
         );
     }
 
+    for orb in &world.healing_orbs {
+        if orb.alive {
+            let p = to_mm(orb.pos.x, orb.pos.y);
+            d.draw_circle(p.x as i32, p.y as i32, 2.2, Color::new(92, 255, 168, 255));
+        }
+    }
+
     for cp in &world.camps {
         if cp.alive {
             let p = to_mm(cp.pos.x, cp.pos.y);
@@ -543,9 +553,11 @@ fn draw_minimap(
     d.draw_rectangle_lines(rx, ry, rw, rh, Color::new(255, 255, 255, 165));
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_bottom_skill_deck(
     d: &mut RaylibDrawHandle<'_>,
     h: &xianting_sim::world::HeroEntity,
+    boss_tier: u8,
     sw: i32,
     sh: i32,
     compact: bool,
@@ -597,7 +609,8 @@ fn draw_bottom_skill_deck(
         d.draw_rectangle(bx, top_y, card_w, card_h, bg);
 
         if unlocked && !ready && h.skill_cd_ticks[s] > 0 {
-            let ratio = (h.skill_cd_ticks[s] as f32 / (8.0 * TICK_RATE as f32)).clamp(0.0, 1.0);
+            let max_cd = h.effective_skill_cd_ticks(s, boss_tier).max(1) as f32;
+            let ratio = (h.skill_cd_ticks[s] as f32 / max_cd).clamp(0.0, 1.0);
             let h_fill = (card_h as f32 * ratio) as i32;
             d.draw_rectangle(bx, top_y + card_h - h_fill, card_w, h_fill, Color::new(8, 12, 18, 165));
         }

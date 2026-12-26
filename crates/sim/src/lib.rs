@@ -752,4 +752,357 @@ mod tests {
         assert_eq!(w.heroes[0].upgrades[0].tier, 1, "Skill upgrade must apply while dead");
         assert_eq!(w.heroes[0].skill_points, sp_before - 1);
     }
+
+    #[test]
+    fn pan_shield_no_double_scaling_and_lan_overheal_shield_additive() {
+        let mut w = SimWorld::new(
+            [HeroId::Pan, HeroId::Lan, HeroId::Cen],
+            [HeroId::Li, HeroId::Pan, HeroId::Mo],
+            919,
+        );
+        w.tick = 200;
+        let p = Vec2::new(2200.0, 1680.0);
+        w.heroes[0].pos = p;
+        w.heroes[1].pos = Vec2::new(p.x + 60.0, p.y);
+        // Unlock Pan S2 Lv.1 and give elevated heal_shield_power to expose any double-scaling
+        w.heroes[0].grant_skill_point();
+        assert!(w.heroes[0].apply_upgrade(1, UpgradeChoice::Left));
+        w.heroes[0].stats.heal_shield_power = 1.5;
+        let mut cmds = [HeroCommand::default(); 6];
+        cmds[0].cast_skill = Some(1);
+        w.step(&cmds);
+        // Base 160 * 1.5 = 240 (NOT 160 * 1.5 * 1.5 = 360)
+        assert!(
+            (w.heroes[0].shield - 240.0).abs() < 1.0,
+            "Pan S2 shield should scale once with heal_shield_power (expected ~240, got {})",
+            w.heroes[0].shield
+        );
+
+        // Lan overheal-to-shield must stack additively onto Pan's existing shield
+        let shield_before = w.heroes[0].shield;
+        w.heroes[0].hp = w.heroes[0].max_hp;
+        w.heal_allies_in_radius(1, Team::Blue, p, 220.0, 100.0, true);
+        assert!(
+            w.heroes[0].shield > shield_before + 90.0,
+            "Lan overheal shield must add onto existing shield (before {}, after {})",
+            shield_before,
+            w.heroes[0].shield
+        );
+    }
+
+    #[test]
+    fn kui_turret_lv3l_every_3rd_shot_pierces_in_beam_line() {
+        use crate::world::{Summon, SummonKind};
+
+        let mut w = SimWorld::new(
+            [HeroId::Kui, HeroId::Pan, HeroId::Lan],
+            [HeroId::Li, HeroId::Cen, HeroId::Mo],
+            929,
+        );
+        w.tick = 200;
+        let base = Vec2::new(2200.0, 1680.0);
+        for hi in 0..6 {
+            w.heroes[hi].pos = Vec2::new(400.0, 400.0 + hi as f32 * 50.0);
+        }
+        // Two enemy heroes lined up in front of Kui's Lv.3L beam turret
+        w.heroes[3].pos = Vec2::new(base.x + 120.0, base.y);
+        w.heroes[4].pos = Vec2::new(base.x + 240.0, base.y);
+        let hp3_before = w.heroes[3].hp;
+        let hp4_before = w.heroes[4].hp;
+
+        w.summons.push(Summon {
+            owner: 0,
+            team: Team::Blue,
+            kind: SummonKind::Turret,
+            pos: base,
+            max_hp: 400.0,
+            hp: 400.0,
+            radius: 17.0,
+            remaining_ticks: 600,
+            attack_cd_ticks: 0,
+            shot_count: 2, // Next shot is #3 -> 180% piercing beam!
+            range: 360.0,
+            damage: 50.0,
+            move_speed: 0.0,
+            beam_every_3rd: true,
+            slow_on_hit: false,
+            structure_mult: 1.0,
+            split_on_death: false,
+            oil_slick_on_death: false,
+            alive: true,
+        });
+
+        w.step(&[HeroCommand::default(); 6]);
+        assert!(
+            w.heroes[3].hp < hp3_before - 80.0 && w.heroes[4].hp < hp4_before - 80.0,
+            "Kui Lv.3L 3rd-shot beam must pierce and damage both lined-up enemies (hp3 {}->{}, hp4 {}->{})",
+            hp3_before, w.heroes[3].hp, hp4_before, w.heroes[4].hp
+        );
+    }
+
+    #[test]
+    fn lan_s2_hot_overheal_converts_to_shield_and_kui_barrage_scales_with_summon_mult() {
+        let mut w = SimWorld::new(
+            [HeroId::Lan, HeroId::Kui, HeroId::Pan],
+            [HeroId::Li, HeroId::Cen, HeroId::Mo],
+            937,
+        );
+        w.tick = 200;
+        let p = Vec2::new(2200.0, 1680.0);
+        w.heroes[0].pos = p;
+        w.heroes[2].pos = Vec2::new(p.x + 50.0, p.y);
+        // Lan S2: 1L -> 2R (HoT, non-burst) -> 3L (Overheal)
+        for _ in 0..3 { w.heroes[0].grant_skill_point(); }
+        assert!(w.heroes[0].apply_upgrade(1, UpgradeChoice::Left));
+        assert!(w.heroes[0].apply_upgrade(1, UpgradeChoice::Right));
+        assert!(w.heroes[0].apply_upgrade(1, UpgradeChoice::Left));
+        w.heroes[2].hp = w.heroes[2].max_hp;
+        w.heroes[2].shield = 0.0;
+
+        let mut cmds = [HeroCommand::default(); 6];
+        cmds[0].cast_skill = Some(1);
+        w.step(&cmds);
+        let shield_after_initial = w.heroes[2].shield;
+        assert!(shield_after_initial > 50.0, "Initial tick should overheal to shield");
+        // Advance 30 ticks so HoT ticks at least twice and converts overheal to shield
+        for _ in 0..30 {
+            w.step(&[HeroCommand::default(); 6]);
+        }
+        assert!(
+            w.heroes[2].shield > shield_after_initial + 15.0,
+            "Lan S2 HoT zone with Lv.3L Overheal must convert HoT overflow to shield ({} -> {})",
+            shield_after_initial,
+            w.heroes[2].shield
+        );
+
+        // Kui S3 Lv.1R (+25% summon dmg) + Lv.3L (Barrage) must scale Barrage projectile damage
+        let mut w2 = SimWorld::new(
+            [HeroId::Kui, HeroId::Pan, HeroId::Lan],
+            [HeroId::Li, HeroId::Cen, HeroId::Mo],
+            941,
+        );
+        w2.tick = 200;
+        let kpos = Vec2::new(2200.0, 1480.0);
+        w2.heroes[0].pos = kpos;
+        w2.heroes[3].pos = Vec2::new(kpos.x + 150.0, kpos.y);
+        for _ in 0..4 { w2.heroes[0].grant_skill_point(); }
+        assert!(w2.heroes[0].apply_upgrade(0, UpgradeChoice::Left)); // unlock S1 turret
+        assert!(w2.heroes[0].apply_upgrade(2, UpgradeChoice::Right)); // S3 1R: +25% summon dmg
+        assert!(w2.heroes[0].apply_upgrade(2, UpgradeChoice::Left));  // S3 2L
+        assert!(w2.heroes[0].apply_upgrade(2, UpgradeChoice::Left));  // S3 3L: Barrage
+        let mut c2 = [HeroCommand::default(); 6];
+        c2[0].cast_skill = Some(0);
+        w2.step(&c2);
+        c2[0].cast_skill = Some(2);
+        w2.step(&c2);
+        let max_proj_dmg = w2.projectiles.iter().map(|pr| pr.damage).fold(0.0f32, f32::max);
+        // Expected: 52.0 * 1.15 * 1.25 = 74.75 (without summon_tower_mult it would be 59.8)
+        assert!(
+            max_proj_dmg > 70.0,
+            "Kui S3 Lv.3L Barrage must include summon_tower_mult (expected ~74.75, got {})",
+            max_proj_dmg
+        );
+    }
+
+    #[test]
+    fn pan_s3_reset_triggers_on_nearby_assist_and_death_clears_transient_buffs() {
+        let mut w = SimWorld::new(
+            [HeroId::Pan, HeroId::Cen, HeroId::Lan],
+            [HeroId::Li, HeroId::Jin, HeroId::Mo],
+            947,
+        );
+        w.tick = 200;
+        let p = Vec2::new(2200.0, 1680.0);
+        w.heroes[0].pos = p;
+        w.heroes[1].pos = Vec2::new(p.x + 40.0, p.y);
+        w.heroes[3].pos = Vec2::new(p.x + 120.0, p.y);
+
+        // Give Pan S3 Lv.3R (Reset on takedown), put S3 on cooldown, and lower Pan HP
+        for _ in 0..3 { w.heroes[0].grant_skill_point(); }
+        assert!(w.heroes[0].apply_upgrade(2, UpgradeChoice::Left));
+        assert!(w.heroes[0].apply_upgrade(2, UpgradeChoice::Left));
+        assert!(w.heroes[0].apply_upgrade(2, UpgradeChoice::Right));
+        w.heroes[0].skill_charges[2] = 0;
+        w.heroes[0].skill_cd_ticks[2] = 300;
+        w.heroes[0].hp = w.heroes[0].max_hp * 0.5;
+        let hp_before = w.heroes[0].hp;
+
+        // Give victim transient buffs/CC to verify handle_hero_death clears them
+        w.heroes[3].root_ticks = 90;
+        w.heroes[3].shield_cc_immune = true;
+        w.heroes[3].return_dash_ticks = 120;
+
+        // Teammate Cen (idx 1) gets the killing blow while Pan is nearby
+        w.apply_damage(Some(1), TargetId::Hero(3), 9999.0);
+        assert!(!w.heroes[3].alive);
+        assert_eq!(w.heroes[3].root_ticks, 0, "Death must clear root_ticks");
+        assert!(!w.heroes[3].shield_cc_immune, "Death must clear shield_cc_immune");
+        assert_eq!(w.heroes[3].return_dash_ticks, 0, "Death must clear return_dash_ticks");
+        assert_eq!(
+            w.heroes[0].skill_charges[2], w.heroes[0].skill_max_charges[2],
+            "Pan S3 Lv.3R must reset on nearby assist takedown"
+        );
+        assert_eq!(w.heroes[0].skill_cd_ticks[2], 0);
+        assert!(w.heroes[0].hp > hp_before + 100.0, "Pan S3 Lv.3R must heal 15% max HP on takedown");
+    }
+
+    #[test]
+    fn bot_builds_are_symmetric_between_blue_and_red_slots() {
+        let team = [HeroId::Pan, HeroId::Jing, HeroId::Cen];
+        let mut w = SimWorld::new(team, team, 953);
+        w.tick = 200;
+        for hi in 0..6 {
+            w.heroes[hi].grant_skill_point();
+        }
+        for slot in 0..3 {
+            let blue_cmd = decide_bot_command(&w, slot);
+            let red_cmd = decide_bot_command(&w, slot + 3);
+            assert_eq!(
+                blue_cmd.upgrade_skill, red_cmd.upgrade_skill,
+                "Blue slot {} and Red slot {} must pick symmetric skill upgrades",
+                slot, slot
+            );
+        }
+    }
+
+    #[test]
+    fn jin_s2_lv3r_natural_expiry_blast_matches_recast_radius() {
+        let mut w = SimWorld::new(
+            [HeroId::Jin, HeroId::Pan, HeroId::Lan],
+            [HeroId::Li, HeroId::Cen, HeroId::Mo],
+            961,
+        );
+        w.tick = 201; // not divisible by 15
+        let p = Vec2::new(2200.0, 1680.0);
+        w.heroes[0].pos = p;
+        // Place enemy outside aura (170 + 21 = 191) but inside blast (200 + 21 = 221)
+        w.heroes[3].pos = Vec2::new(p.x + 205.0, p.y);
+        w.heroes[0].furnace_ticks = 1;
+        w.heroes[0].furnace_radius = 170.0;
+        w.heroes[0].furnace_dps = 55.0;
+        w.heroes[0].furnace_detonate = true;
+        let hp_before = w.heroes[3].hp;
+
+        w.step(&[HeroCommand::default(); 6]);
+        assert!(
+            w.heroes[3].hp <= hp_before - 200.0,
+            "Jin S2 natural expiry blast must hit enemies in radius+30 (hp {} -> {})",
+            hp_before,
+            w.heroes[3].hp
+        );
+    }
+
+    #[test]
+    fn map_mechanics_speed_pad_healing_orb_homeguard_bounty_boss_telegraph_and_tower_momentum() {
+        let mut w = SimWorld::new(
+            [HeroId::Cen, HeroId::Pan, HeroId::Lan],
+            [HeroId::Li, HeroId::Jin, HeroId::Mo],
+            971,
+        );
+        w.tick = 200;
+
+        // 1. Wind Speed Pad grants +25% MS boost and goes on personal cooldown
+        let pad = w.map.speed_pads()[0];
+        w.heroes[1].stat_mods.clear();
+        let base_ms = w.heroes[1].effective_move_speed();
+        w.heroes[1].pos = pad.pos;
+        w.step(&[HeroCommand::default(); 6]);
+        assert!(
+            w.heroes[1].effective_move_speed() > base_ms * 1.20,
+            "Stepping on Wind Speed Pad must boost move speed"
+        );
+        assert!(w.heroes[1].speed_pad_cd_ticks > 300);
+
+        // 3. Contested Lane Healing Orb restores 22% max HP and cleanses slows
+        w.healing_orbs[0].alive = true;
+        w.healing_orbs[0].respawn_ticks = 0;
+        w.heroes[2].pos = w.healing_orbs[0].pos;
+        w.heroes[2].hp = w.heroes[2].max_hp * 0.5;
+        w.heroes[2].apply_stat_mod(999, crate::world::StatModKind::MoveSpeedPct, -0.35, 120);
+        let hp_before = w.heroes[2].hp;
+        w.step(&[HeroCommand::default(); 6]);
+        assert!(!w.healing_orbs[0].alive, "Picked-up Healing Orb must enter respawn");
+        assert!(
+            w.heroes[2].hp >= hp_before + w.heroes[2].max_hp * 0.20,
+            "Healing Orb must restore ~22% max HP"
+        );
+        assert_eq!(w.heroes[2].slow_ticks, 0, "Healing Orb must cleanse slows");
+
+        // 4. Fountain Homeguard grants MS boost and breaks immediately on combat
+        w.heroes[0].pos = w.map.fountain_pos(Team::Blue);
+        w.heroes[0].stat_mods.clear();
+        let ms_no_hg = w.heroes[0].effective_move_speed();
+        w.step(&[HeroCommand::default(); 6]);
+        assert!(
+            w.heroes[0].effective_move_speed() > ms_no_hg * 1.35,
+            "Fountain Homeguard must boost move speed"
+        );
+        w.apply_damage(Some(0), TargetId::Hero(4), 20.0);
+        assert!(
+            (w.heroes[0].effective_move_speed() - ms_no_hg).abs() < 1.0,
+            "Homeguard must immediately break upon dealing combat damage"
+        );
+
+        // 5. Kill-streak Shutdown Bounty awards bonus XP
+        w.heroes[4].kill_streak = 4;
+        w.heroes[4].level = 1;
+        let xp_before = w.heroes[0].xp;
+        w.apply_damage(Some(0), TargetId::Hero(4), 9999.0);
+        // Base Lv.1 kill XP = 155, shutdown bonus for streak 4 = +70 -> >= 225
+        assert!(
+            w.heroes[0].xp >= xp_before + 220.0,
+            "Shutting down a 4-kill streak must award bonus shutdown XP (xp {} -> {})",
+            xp_before,
+            w.heroes[0].xp
+        );
+        assert_eq!(w.heroes[4].kill_streak, 0, "Death must reset kill_streak");
+
+        // 6. Central Boss spawns neutral ground telegraphs that hit BOTH teams
+        w.boss.alive = true;
+        w.boss.stage = 1;
+        w.boss.hp = w.boss.max_hp - 100.0;
+        w.boss.attack_cd_ticks = 0;
+        w.boss.pattern_step = 0;
+        w.heroes[0].pos = w.boss.pos.add(Vec2::new(-120.0, 0.0));
+        w.heroes[3].pos = w.boss.pos.add(Vec2::new(120.0, 0.0));
+        w.heroes[0].hp = w.heroes[0].max_hp;
+        w.heroes[3].hp = w.heroes[3].max_hp;
+        w.telegraphs.clear();
+        w.step(&[HeroCommand::default(); 6]);
+        assert!(
+            w.telegraphs.iter().any(|t| t.is_neutral),
+            "Engaged Boss must emit a neutral ground telegraph"
+        );
+        let b0_before = w.heroes[0].hp;
+        let r0_before = w.heroes[3].hp;
+        for _ in 0..60 {
+            w.step(&[HeroCommand::default(); 6]);
+        }
+        assert!(
+            w.heroes[0].hp < b0_before && w.heroes[3].hp < r0_before,
+            "Neutral Boss telegraph must damage both Blue and Red heroes inside the zone"
+        );
+
+        // 7. Destroying an Outer Tower grants Siege Momentum (+22% MS & nearby rally heal)
+        let red_outer_idx = w
+            .towers
+            .iter()
+            .position(|t| t.alive && t.team == Team::Red && t.kind == crate::world::TowerKind::Outer)
+            .expect("Red outer tower must exist");
+        let tower_pos = w.towers[red_outer_idx].pos;
+        w.heroes[1].pos = tower_pos.add(Vec2::new(-220.0, 0.0));
+        w.heroes[1].hp = w.heroes[1].max_hp * 0.5;
+        w.heroes[1].stat_mods.clear();
+        let ms_before_tower = w.heroes[1].effective_move_speed();
+        let hp_before_tower = w.heroes[1].hp;
+        w.apply_damage(Some(1), TargetId::Tower(red_outer_idx), 99999.0);
+        assert!(
+            w.heroes[1].effective_move_speed() > ms_before_tower * 1.18,
+            "Destroying an Outer Tower must grant Siege Momentum speed surge"
+        );
+        assert!(
+            w.heroes[1].hp > hp_before_tower + w.heroes[1].max_hp * 0.10,
+            "Nearby ally must receive rally heal when Outer Tower falls"
+        );
+    }
 }

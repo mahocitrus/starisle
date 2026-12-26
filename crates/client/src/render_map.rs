@@ -202,7 +202,30 @@ pub fn draw_map_terrain<T: RaylibDraw>(
 
     // 9. 3D-extruded inked pixel-block rock walls & swaying decorative foliage clusters.
     draw_rock_walls(m, map, min_x, max_x, min_y, max_y);
+    draw_speed_pads(m, map, time, min_x, max_x, min_y, max_y);
     draw_decorative_foliage(m, map, time, min_x, max_x, min_y, max_y);
+}
+
+fn draw_speed_pads<T: RaylibDraw>(
+    m: &mut T,
+    map: &MapLayout,
+    time: f32,
+    min_x: f32,
+    max_x: f32,
+    min_y: f32,
+    max_y: f32,
+) {
+    let pulse = (time * 4.2).sin() * 4.0;
+    for pad in map.speed_pads() {
+        let p = pad.pos;
+        if p.x + 80.0 < min_x || p.x - 80.0 > max_x || p.y + 80.0 < min_y || p.y - 80.0 > max_y {
+            continue;
+        }
+        m.draw_circle(p.x as i32, p.y as i32, pad.radius, Color::new(36, 148, 178, 85));
+        m.draw_circle(p.x as i32, p.y as i32, pad.radius * 0.65, Color::new(98, 232, 248, 95));
+        m.draw_circle_lines(p.x as i32, p.y as i32, pad.radius + pulse * 0.5, Color::new(146, 246, 255, 215));
+        m.draw_circle_lines(p.x as i32, p.y as i32, (pad.radius * 0.55 + pulse * 0.4).max(12.0), Color::new(255, 234, 138, 195));
+    }
 }
 
 fn draw_cliff_skirt<T: RaylibDraw>(m: &mut T, poly: &[Vec2; 8], time: f32) {

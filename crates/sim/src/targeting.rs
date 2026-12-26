@@ -29,21 +29,37 @@ pub struct TargetCandidate {
 ///    - Highest max_hp wins (max HP doubles as threat/aggro priority).
 ///    - Tie-breaker 1: closer distance.
 ///    - Tie-breaker 2: lower current HP.
-pub fn select_best_target(
+#[derive(Debug, Clone, Copy)]
+pub struct TargetSelector {
     origin: Vec2,
     range: f32,
-    candidates: &[TargetCandidate],
-) -> Option<TargetCandidate> {
-    let mut best_hero: Option<(TargetCandidate, f32)> = None;
-    let mut best_other: Option<(TargetCandidate, f32)> = None;
+    best_hero: Option<(TargetCandidate, f32)>,
+    best_other: Option<(TargetCandidate, f32)>,
+}
 
-    for &c in candidates {
-        let d_sq = origin.dist_sq(c.pos);
-        let eff_range = range + c.radius;
-        if d_sq > eff_range * eff_range {
-            continue;
+impl TargetSelector {
+    #[inline]
+    pub fn new(origin: Vec2, range: f32) -> Self {
+        Self {
+            origin,
+            range,
+            best_hero: None,
+            best_other: None,
         }
-        let slot = if c.is_hero { &mut best_hero } else { &mut best_other };
+    }
+
+    #[inline]
+    pub fn consider(&mut self, c: TargetCandidate) {
+        let d_sq = self.origin.dist_sq(c.pos);
+        let eff_range = self.range + c.radius;
+        if d_sq > eff_range * eff_range {
+            return;
+        }
+        let slot = if c.is_hero {
+            &mut self.best_hero
+        } else {
+            &mut self.best_other
+        };
         match slot {
             None => *slot = Some((c, d_sq)),
             Some((cur, cur_d_sq)) => {
@@ -54,7 +70,22 @@ pub fn select_best_target(
         }
     }
 
-    best_hero.or(best_other).map(|(c, _)| c)
+    #[inline]
+    pub fn finish(self) -> Option<TargetCandidate> {
+        self.best_hero.or(self.best_other).map(|(c, _)| c)
+    }
+}
+
+pub fn select_best_target(
+    origin: Vec2,
+    range: f32,
+    candidates: &[TargetCandidate],
+) -> Option<TargetCandidate> {
+    let mut sel = TargetSelector::new(origin, range);
+    for &c in candidates {
+        sel.consider(c);
+    }
+    sel.finish()
 }
 
 fn compare_priority(

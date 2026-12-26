@@ -2,7 +2,7 @@ use crate::hero::{effective_skill_range, HeroId, SkillUpgradeState};
 use crate::input::UpgradeChoice;
 use crate::map::WallRect;
 use crate::math::Vec2;
-use crate::targeting::{select_best_target, TargetId};
+use crate::targeting::{TargetId, TargetSelector};
 use crate::world::{
     DashState, MirrorAnchor, Projectile, SimWorld, StatModKind, Summon, SummonKind, Telegraph, TelegraphShape,
     TempWall, Tether, VisualEvent, Zone, ZoneKind, ZoneTemplate, TICK_RATE,
@@ -46,23 +46,25 @@ fn dir_to_allied_core(w: &SimWorld, i: usize) -> Vec2 {
 /// 2. If no target is in range, aims toward the enemy core (never falls back to facing).
 fn aim_dir(w: &SimWorld, i: usize, range: f32) -> Vec2 {
     let h = &w.heroes[i];
-    let cands = w.enemy_non_structure_candidates(h.team);
-    if let Some(t) = select_best_target(h.pos, range, &cands) {
+    if let Some(t) = w.select_best_enemy(h.team, h.pos, range, false) {
         return t.pos.sub(h.pos).normalize_or(dir_to_enemy_core(w, i));
     }
     dir_to_enemy_core(w, i)
 }
 
-/// Auto-aim direction for hero-only skillshots (e.g. Xiao S1 3R):
-/// Locks onto the best enemy hero in range; otherwise aims toward the enemy core.
+/// Auto-aim direction for hero/boss-piercing skillshots (e.g. Xiao S1 3R):
+/// Locks onto the best enemy hero (or Boss if no hero) in range; otherwise aims toward the enemy core.
 fn aim_hero_dir(w: &SimWorld, i: usize, range: f32) -> Vec2 {
     let h = &w.heroes[i];
-    let cands: Vec<_> = w
-        .enemy_non_structure_candidates(h.team)
-        .into_iter()
-        .filter(|c| c.is_hero)
-        .collect();
-    if let Some(t) = select_best_target(h.pos, range, &cands) {
+    let mut sel = TargetSelector::new(h.pos, range);
+    w.for_each_enemy_candidate(h.team, false, |c| {
+        match c.id {
+            TargetId::Hero(_) => sel.consider(c),
+            TargetId::Boss => sel.consider(c),
+            _ => {}
+        }
+    });
+    if let Some(t) = sel.finish() {
         return t.pos.sub(h.pos).normalize_or(dir_to_enemy_core(w, i));
     }
     dir_to_enemy_core(w, i)
@@ -73,8 +75,7 @@ fn aim_hero_dir(w: &SimWorld, i: usize, range: f32) -> Vec2 {
 /// 2. If no target is in range, dashes toward the allied core (never falls back to facing).
 fn aim_retreat_dir(w: &SimWorld, i: usize, range: f32) -> Vec2 {
     let h = &w.heroes[i];
-    let cands = w.enemy_non_structure_candidates(h.team);
-    if let Some(t) = select_best_target(h.pos, range, &cands) {
+    if let Some(t) = w.select_best_enemy(h.team, h.pos, range, false) {
         return h.pos.sub(t.pos).normalize_or(dir_to_allied_core(w, i));
     }
     dir_to_allied_core(w, i)
@@ -82,8 +83,7 @@ fn aim_retreat_dir(w: &SimWorld, i: usize, range: f32) -> Vec2 {
 
 fn aim_point(w: &SimWorld, i: usize, range: f32) -> Vec2 {
     let h = &w.heroes[i];
-    let cands = w.enemy_non_structure_candidates(h.team);
-    if let Some(t) = select_best_target(h.pos, range, &cands) {
+    if let Some(t) = w.select_best_enemy(h.team, h.pos, range, false) {
         return t.pos;
     }
     let dir = dir_to_enemy_core(w, i);
@@ -94,6 +94,7 @@ fn make_default_telegraph(owner: usize, team: crate::map::Team, origin: Vec2, sh
     Telegraph {
         owner,
         team,
+        is_neutral: false,
         origin,
         shape,
         delay_ticks,
@@ -238,7 +239,7 @@ fn cast_pan_s2(w: &mut SimWorld, i: usize, up: SkillUpgradeState) {
 
     for hi in 0..6 {
         if w.heroes[hi].alive && w.heroes[hi].team == team && w.heroes[hi].pos.dist(pos) <= 220.0 {
-            w.heroes[hi].grant_shield(shield_amt, dur);
+            w.heroes[hi].grant_shield_raw(shield_amt, dur);
             if warbeat {
                 w.heroes[hi].apply_stat_mod(3000 + i as u32, StatModKind::MoveSpeedPct, 0.20, dur);
                 w.heroes[hi].apply_stat_mod(3000 + i as u32, StatModKind::AttackSpeedPct, 0.20, dur);
@@ -668,6 +669,7 @@ fn cast_lan_s2(w: &mut SimWorld, i: usize, up: SkillUpgradeState) {
             dwell_timers: [0; 6],
             end_knockup: false,
             heal_per_sec: 45.0 * w.heroes[i].stats.heal_shield_power,
+            overheal_to_shield: overheal,
         });
     }
 
@@ -712,6 +714,7 @@ fn cast_lan_s3(w: &mut SimWorld, i: usize, up: SkillUpgradeState) {
         dwell_timers: [0; 6],
         end_knockup: up.has_t3(UpgradeChoice::Left),
         heal_per_sec: 0.0,
+        overheal_to_shield: false,
     });
 }
 
@@ -988,6 +991,7 @@ fn cast_li_s3(w: &mut SimWorld, i: usize, up: SkillUpgradeState) {
         dwell_timers: [0; 6],
         end_knockup: false,
         heal_per_sec: 0.0,
+        overheal_to_shield: false,
     });
 }
 
@@ -1237,11 +1241,10 @@ fn cast_kui_s3(w: &mut SimWorld, i: usize, up: SkillUpgradeState) {
     }
 
     for (bpos, brange, bdmg) in barrage_origins {
-        let cands = w.enemy_non_structure_candidates(team);
-        if let Some(t) = select_best_target(bpos, brange, &cands) {
+        if let Some(t) = w.select_best_enemy(team, bpos, brange, false) {
             let dir = t.pos.sub(bpos).normalize_or(Vec2::new(1.0, 0.0));
             for ang in [-0.14f32, 0.0, 0.14] {
-                let mut p = make_default_projectile(i, team, bpos, dir.rotate(ang), 820.0, 10.0, brange + 80.0, bdmg * 1.15);
+                let mut p = make_default_projectile(i, team, bpos, dir.rotate(ang), 820.0, 10.0, brange + 80.0, bdmg * 1.15 * w.heroes[i].stats.summon_tower_mult);
                 p.pierce_left = 4;
                 w.projectiles.push(p);
             }

@@ -56,6 +56,9 @@ pub struct VfxState {
     pub banner_text: String,
     pub banner_color: Color,
     pub banner_timer: f32,
+    pub shake_timer: f32,
+    pub shake_max_timer: f32,
+    pub shake_intensity: f32,
     rng_state: u32,
 }
 
@@ -69,6 +72,9 @@ impl Default for VfxState {
             banner_text: String::new(),
             banner_color: Color::GOLD,
             banner_timer: 0.0,
+            shake_timer: 0.0,
+            shake_max_timer: 0.01,
+            shake_intensity: 0.0,
             rng_state: 0x1357_9BDF,
         }
     }
@@ -133,6 +139,34 @@ impl VfxState {
         if self.banner_timer > 0.0 {
             self.banner_timer = (self.banner_timer - dt).max(0.0);
         }
+        if self.shake_timer > 0.0 {
+            self.shake_timer = (self.shake_timer - dt).max(0.0);
+        }
+    }
+
+    pub fn trigger_shake(&mut self, intensity: f32, duration: f32) {
+        if intensity <= 0.1 || duration <= 0.0 {
+            return;
+        }
+        let current_mag = if self.shake_timer > 0.0 {
+            self.shake_intensity * (self.shake_timer / self.shake_max_timer.max(0.01))
+        } else {
+            0.0
+        };
+        if intensity >= current_mag {
+            self.shake_intensity = intensity.min(7.5);
+            self.shake_timer = duration;
+            self.shake_max_timer = duration.max(0.01);
+        }
+    }
+
+    pub fn shake_offset(&self, time: f32) -> (f32, f32) {
+        if self.shake_timer <= 0.0 {
+            return (0.0, 0.0);
+        }
+        let decay = (self.shake_timer / self.shake_max_timer.max(0.01)).clamp(0.0, 1.0);
+        let mag = self.shake_intensity * decay * decay;
+        ((time * 54.0).sin() * mag, (time * 71.0).cos() * mag)
     }
 }
 
@@ -232,12 +266,16 @@ pub fn draw_world_entities<T: RaylibDraw>(
     // 2. Telegraphs (always clearly visible for D-pad dodging!)
     for tg in &world.telegraphs {
         let progress = 1.0 - (tg.delay_ticks as f32 / tg.total_delay_ticks.max(1) as f32);
-        let fill = if tg.team == Team::Blue {
+        let fill = if tg.is_neutral {
+            Color::new(255, 168, 36, (76.0 + progress * 114.0) as u8)
+        } else if tg.team == Team::Blue {
             Color::new(66, 206, 255, (58.0 + progress * 92.0) as u8)
         } else {
             Color::new(255, 72, 72, (72.0 + progress * 108.0) as u8)
         };
-        let rim = if tg.team == Team::Blue {
+        let rim = if tg.is_neutral {
+            Color::new(255, 230, 128, 255)
+        } else if tg.team == Team::Blue {
             Color::new(150, 238, 255, 240)
         } else {
             Color::new(255, 138, 118, 255)
@@ -469,6 +507,33 @@ pub fn draw_world_entities<T: RaylibDraw>(
         draw_hp_bar(m, cp.pos.x, cp.pos.y - cp.radius - 20.0, 48.0, cp.hp / cp.max_hp, 0.0, Color::GOLD, None);
     }
 
+    // 7b. Contested Lane Healing Orbs
+    for orb in &world.healing_orbs {
+        if !in_view(orb.pos, orb.radius + 32.0, min_x, max_x, min_y, max_y) {
+            continue;
+        }
+        if orb.alive {
+            let bob = ((time * 4.5).sin() * 4.0).round();
+            let pulse = (time * 5.0).sin() * 3.0;
+            m.draw_ellipse(orb.pos.x as i32, (orb.pos.y + 12.0) as i32, 16.0, 6.0, Color::new(14, 24, 18, 120));
+            m.draw_circle(orb.pos.x as i32, (orb.pos.y - 4.0 + bob) as i32, 16.0 + pulse * 0.4, Color::new(74, 242, 152, 85));
+            m.draw_circle(orb.pos.x as i32, (orb.pos.y - 4.0 + bob) as i32, 11.0, Color::new(92, 255, 168, 240));
+            m.draw_circle(orb.pos.x as i32, (orb.pos.y - 6.0 + bob) as i32, 5.0, Color::new(235, 255, 242, 245));
+            m.draw_circle_lines(orb.pos.x as i32, (orb.pos.y - 4.0 + bob) as i32, 16.0 + pulse * 0.4, Color::new(210, 255, 182, 235));
+        } else {
+            let prog = 1.0 - (orb.respawn_ticks as f32 / orb.max_respawn_ticks.max(1) as f32).clamp(0.0, 1.0);
+            m.draw_circle_lines(orb.pos.x as i32, orb.pos.y as i32, 14.0, Color::new(72, 142, 98, 125));
+            m.draw_circle_sector_lines(
+                Vector2::new(orb.pos.x, orb.pos.y),
+                14.0,
+                -90.0,
+                -90.0 + 360.0 * prog,
+                16,
+                Color::new(112, 242, 168, 195),
+            );
+        }
+    }
+
     // 8. Central Boss (pixel-art horned arcane guardian)
     if world.boss.alive && in_view(world.boss.pos, world.boss.radius + 45.0, min_x, max_x, min_y, max_y) {
         let bp = world.boss.pos;
@@ -568,6 +633,7 @@ pub fn draw_world_entities<T: RaylibDraw>(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_hero_character<T: RaylibDraw>(
     m: &mut T,
     h: &HeroEntity,
