@@ -45,14 +45,32 @@ jobs:
       - id: ver
         uses: gizlet/.github/.github/actions/version@latest
       - uses: dtolnay/rust-toolchain@stable
-      - name: Install raylib build dependencies
+      - name: Install DRM/GLES2 raylib build dependencies
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends \
-            build-essential cmake libclang-dev libasound2-dev libgl1-mesa-dev libglu1-mesa-dev \
-            libx11-dev libxcursor-dev libxi-dev libxinerama-dev libxrandr-dev libwayland-dev libxkbcommon-dev
-      - name: Build release binary
-        run: cargo build --release -p xianting-client
+            build-essential cmake libclang-dev libasound2-dev \
+            libdrm-dev libgbm-dev libegl1-mesa-dev libgles2-mesa-dev
+      - name: Build DRM+GLES2 static raylib and release binary
+        run: |
+          cargo fetch
+          RAYLIB_SRC=$(find "${CARGO_HOME:-$HOME/.cargo}/registry/src" -maxdepth 3 -type d -path "*/raylib-sys-*/raylib" | head -n 1)
+          test -n "$RAYLIB_SRC"
+          cmake -B target/raylib-drm-build -S "$RAYLIB_SRC" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_EXAMPLES=OFF \
+            -DPLATFORM=DRM \
+            -DOPENGL_VERSION="ES 2.0" \
+            -DSUPPORT_BUSY_WAIT_LOOP=OFF \
+            -DSUPPORT_FILEFORMAT_JPG=ON
+          cmake --build target/raylib-drm-build -j
+          DRM_LIB_DIR=$(dirname "$(find target/raylib-drm-build -name libraylib.a | head -n 1)")
+          GIZLET_RAYLIB_DRM_DIR="$DRM_LIB_DIR" cargo build --release -p xianting-client --features gizlet-drm
+          ldd target/release/xianting-client
+          if ldd target/release/xianting-client | grep -E "libX11|libGL\.so|libwayland"; then
+            echo "ERROR: Gizlet OS binary must not link X11, Desktop libGL, or Wayland!"
+            exit 1
+          fi
       - name: Pack .gzl
         run: |
           python3 scripts/pack_gzl.py \

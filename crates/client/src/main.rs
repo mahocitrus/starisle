@@ -766,19 +766,32 @@ fn main() {
         .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
         .unwrap_or(false);
 
+    let initial_lang = env::var("GIZLET_LANG")
+        .map(|v| {
+            if v.to_ascii_lowercase().starts_with("en") {
+                Lang::En
+            } else {
+                Lang::Zh
+            }
+        })
+        .unwrap_or(Lang::Zh);
+
     #[cfg(target_os = "emscripten")]
     let (init_w, init_h) = browser_framebuffer();
-    #[cfg(not(target_os = "emscripten"))]
-    let (init_w, init_h) = (640, 480);
 
     #[cfg(target_os = "emscripten")]
     let (mut rl, thread) = raylib::init()
         .size(init_w, init_h)
         .title("Starisle | 星屿战纪 3v3 MOBA")
         .build();
-    #[cfg(not(target_os = "emscripten"))]
+    #[cfg(all(not(target_os = "emscripten"), feature = "gizlet-drm"))]
     let (mut rl, thread) = raylib::init()
-        .size(init_w, init_h)
+        .size(0, 0)
+        .title("Starisle | 星屿战纪 3v3 MOBA")
+        .build();
+    #[cfg(all(not(target_os = "emscripten"), not(feature = "gizlet-drm")))]
+    let (mut rl, thread) = raylib::init()
+        .size(640, 480)
         .resizable()
         .title("Starisle | 星屿战纪 3v3 MOBA")
         .build();
@@ -796,7 +809,7 @@ fn main() {
         font,
         sfx,
         pixel_art,
-        lang: Lang::Zh,
+        lang: initial_lang,
         swap_ab,
         screen: AppScreen::MainMenu(MainMenuState::default()),
         nav_latch: NavLatch::default(),

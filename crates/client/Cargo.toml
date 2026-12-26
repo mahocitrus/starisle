@@ -5,6 +5,11 @@ edition.workspace = true
 license.workspace = true
 description = "Native raylib handheld client for Xianting (Gizlet OS 3v3 MOBA)"
 
+[features]
+default = []
+# Gizlet OS handheld target (R36S / R36MAX2): direct DRM/KMS + OpenGL ES 2.0 (zero X11/Wayland/Desktop GL)
+gizlet-drm = ["raylib/nobuild"]
+
 [dependencies]
 xianting-sim = { path = "../sim" }
 raylib = "5.5"
